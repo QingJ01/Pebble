@@ -615,6 +615,15 @@ mod tests {
             due("", "by Friday 09:30").as_deref(),
             Some("2026-12-04 09:30")
         );
+        // A zero-padded early hour is the morning, not the evening.
+        assert_eq!(
+            due("", "Please reply by tomorrow 07:00.").as_deref(),
+            Some("2026-12-03 07:00")
+        );
+        assert_eq!(
+            due("", "by Friday 06:30").as_deref(),
+            Some("2026-12-04 06:30")
+        );
         assert_eq!(due("", "截至今天，已完成80%"), None);
         assert_eq!(due("", "到今天为止我们收到了30份"), None);
         assert_eq!(
