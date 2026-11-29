@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FolderInput } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -61,7 +61,6 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const [selection] = useState(messages);
   const accountId = selection[0].account_id;
   const ids = selection.map((m) => m.id);
-  const [target,setTarget] = useState("");
   const [source,setSource] = useState<string | null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -78,41 +77,69 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const unsupportedSource = context?.provider === "gmail" && sourceFolder && !gmailMutableFolder(sourceFolder);
   const loading = foldersLoading || contextLoading;
   const hasError = folderError || contextError;
-  const destinations = folderTree(folders.filter((f) => isMoveDestination(f, context?.provider)));
-  const targetDisabled = (folder: typeof folders[number]) => ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
-  const targetFolder = folders.find((f) => f.id === target);
+  const [filter,setFilter] = useState("");
+  const [active,setActive] = useState(-1);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const query = filter.trim().toLowerCase();
+  // Live filter: a folder matches when the query appears anywhere in its path.
+  const destinations = folderTree(folders.filter((f) => isMoveDestination(f, context?.provider)))
+    .filter(({path}) => path.toLowerCase().includes(query));
+  const blocked = busy || loading || !!hasError || !!result || !!unsupportedSource || (needsSource && !sourceId);
+  const targetDisabled = (folder: typeof folders[number]) => blocked || ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
+  const usable = (i: number) => !!destinations[i] && !targetDisabled(destinations[i].folder);
+  const activeIndex = usable(active) ? active : destinations.findIndex(({folder}) => !targetDisabled(folder));
+  const step = (dir: 1 | -1) => {
+    for (let i = activeIndex + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActive(i);
+  };
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)?.scrollIntoView?.({block:"nearest"});
+  }, [activeIndex]);
+  const move = async (targetFolder: typeof folders[number]) => {
+    if (targetDisabled(targetFolder)) return;
+    setBusy(true);setError("");
+    try {
+      const sourceByMessage = Object.fromEntries(ids.map((id) => [id, memberships[id]?.length === 1 ? memberships[id][0] : undefined]));
+      const response = await moveMessagesWithUndo(client,{accountId,messageIds:ids,sourceFolderId:sourceId || null,targetFolderId:targetFolder.id,targetFolderName:targetFolder.name,sourceByMessage});
+      setResult(response);clearMovedSelection(response.moved_ids,selection);invalidateFolderViews(client);
+      // Close selection/detail only for messages confirmed moved. Failed IDs
+      // remain selected. Keep partial failures visible until dismissed.
+      onMoved?.(response.moved_ids,sourceId || null,targetFolder.id);
+      if (!response.failures.length) onClose();
+    } catch (e) { setError(formatError(e, { fallbackKey: "folderManagement.moveFailed", fallback: "Move failed" }));invalidateFolderViews(client); }
+    finally {setBusy(false);}
+  };
+  const bold = (text: string) => {
+    const i = query ? text.toLowerCase().indexOf(query) : -1;
+    return i < 0 ? text : <>{text.slice(0,i)}<strong>{text.slice(i,i + query.length)}</strong>{text.slice(i + query.length)}</>;
+  };
   return <FolderModal open={open} title={t("folderManagement.moveTo", "Move to folder")} busy={busy} onClose={onClose}>
-    <form onSubmit={async (e) => {
-      e.preventDefault();if (busy || unsupportedSource || !targetFolder || targetDisabled(targetFolder) || (needsSource && !sourceId)) return;
-      setBusy(true);setError("");
-      try {
-        const sourceByMessage = Object.fromEntries(ids.map((id) => [id, memberships[id]?.length === 1 ? memberships[id][0] : undefined]));
-        const response = await moveMessagesWithUndo(client,{accountId,messageIds:ids,sourceFolderId:sourceId || null,targetFolderId:target,targetFolderName:targetFolder.name,sourceByMessage});
-        setResult(response);clearMovedSelection(response.moved_ids,selection);invalidateFolderViews(client);
-        // Close selection/detail only for messages confirmed moved. Failed IDs
-        // remain selected. Keep partial failures visible until dismissed.
-        onMoved?.(response.moved_ids,sourceId || null,target);
-        if (!response.failures.length) onClose();
-      } catch (e) { setError(formatError(e, { fallbackKey: "folderManagement.moveFailed", fallback: "Move failed" }));invalidateFolderViews(client); }
-      finally {setBusy(false);}
-    }}>
+    <form onSubmit={(e) => {e.preventDefault();if (activeIndex >= 0) void move(destinations[activeIndex].folder);}}>
       {context?.provider === "pop3" && <p>{t("folderManagement.pop3Local", "POP3 folders and moves are stored on this device only.")}</p>}
-      {needsSource && <label>{t("folderManagement.source", "Source folder")}<select className="select" disabled={busy || !!result} value={sourceId} onChange={(e) => {setSource(e.target.value);setTarget("");}}>
+      {needsSource && <label>{t("folderManagement.source", "Source folder")}<select className="select" disabled={busy || !!result} value={sourceId} onChange={(e) => setSource(e.target.value)}>
         <option value="">{t("folderManagement.chooseSource", "Choose the label to remove")}</option>
         {folderTree(commonSources).map(({folder,path}) => <option key={folder.id} value={folder.id}>{path}</option>)}
       </select></label>}
-      <label>{t("folderManagement.destination", "Destination")}<select className="select" disabled={busy || loading || !!hasError || !!result} value={target} onChange={(e) => setTarget(e.target.value)}>
-        <option value="">{t("folderManagement.chooseFolder", "Choose a folder")}</option>
-        {destinations.map(({folder,path,depth}) => <option key={folder.id} value={folder.id} disabled={targetDisabled(folder)}>{"　".repeat(depth)}{path}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}</option>)}
-      </select></label>
+      <label>{t("folderManagement.destination", "Destination")}<input className="input" type="search" autoFocus autoComplete="off" placeholder={t("folderManagement.filterFolders", "Search folders")}
+        role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls={listId} aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+        disabled={busy || !!result} value={filter} onChange={(e) => {setFilter(e.target.value);setActive(-1);}}
+        onKeyDown={(e) => {if (e.key === "ArrowDown" || e.key === "ArrowUp") {e.preventDefault();step(e.key === "ArrowDown" ? 1 : -1);}}}/></label>
+      <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker">
+        {destinations.map(({folder,path},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
+          className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActive(i);}} onClick={() => void move(folder)}>
+          {bold(path)}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}
+        </div>)}
+        {!loading && !destinations.length && <div className="folder-picker__empty">{t("folderManagement.noMatches", "No folders match")}</div>}
+      </div>
       <p>{t("folderManagement.moveHint", "Only folders in this account are shown. Current folders and transfers between server and device-only folders are unavailable.")}</p>
       {context?.provider === "gmail" && <p>{t("folderManagement.gmailHint", "Move removes only the selected source label. Other labels are kept.")}</p>}
       {unsupportedSource && <p role="alert">{t("folderManagement.gmailDestination", "Gmail permits moving only between user labels, Inbox, Spam and Trash.")}</p>}
       {loading && <p>{t("folderManagement.loading", "Loading folders…")}</p>}
+      {busy && <p>{t("folderManagement.working", "Working…")}</p>}
       {hasError && <p role="alert">{t("folderManagement.loadFailed", "Could not load folders. Check your account and try again.")}</p>}
       {error && <p role="alert">{error}</p>}
       {result?.failures.length ? <p role="alert">{t("folderManagement.partial", {defaultValue:"{{moved}} moved; {{failed}} failed. Failed messages remain selected.",moved:result.moved_ids.length,failed:result.failures.length})}{"\n"}{result.failures.map((f) => f.error).filter((e,i,a) => a.indexOf(e) === i).join("\n")}</p> : null}
-      <div className="folder-modal-actions"><Button variant={result ? "primary" : "secondary"} disabled={busy} onClick={onClose}>{result ? t("folderManagement.close", "Close") : t("folderManagement.cancel", "Cancel")}</Button>{!result && <Button type="submit" variant="primary" loading={busy} disabled={loading || !!hasError || !!unsupportedSource || !targetFolder || targetDisabled(targetFolder) || (needsSource && !sourceId)}>{busy ? t("folderManagement.working", "Working…") : t("folderManagement.move", "Move")}</Button>}</div>
+      <div className="folder-modal-actions"><Button variant={result ? "primary" : "secondary"} disabled={busy} onClick={onClose}>{result ? t("folderManagement.close", "Close") : t("folderManagement.cancel", "Cancel")}</Button></div>
     </form>
   </FolderModal>;
 }

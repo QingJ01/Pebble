@@ -92,21 +92,21 @@ describe("Move To", () => {
     useMailStore.setState({selectedThreadId:threadId ?? message.id,selectedMessageId:message.id});
     vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:[message.id],failures:[]});
     mount(<MoveToButton messages={[message]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    await screen.findByRole("option",{name:"target"});fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));
+    await screen.findByRole("option",{name:"target"});fireEvent.click(screen.getByRole("option",{name:"target"}));
     await waitFor(()=>expect(useMailStore.getState().selectedThreadId).toBeNull());
     expect(useMailStore.getState().selectedMessageId).toBeNull();
   });
   it("does not close another thread selected while a move is pending", async () => {
     useMailStore.setState({selectedThreadId:"unrelated-thread"});
     mount(<MoveToButton messages={messages}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    await screen.findByRole("option",{name:"target"});fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));
+    await screen.findByRole("option",{name:"target"});fireEvent.click(screen.getByRole("option",{name:"target"}));
     await waitFor(()=>expect(screen.queryByRole("dialog")).toBeNull());
     expect(useMailStore.getState().selectedThreadId).toBe("unrelated-thread");
   });
   it("offers Undo after a move, which moves the messages back to the source folder", async () => {
     useToastStore.getState().clearToasts();
     mount(<MoveToButton messages={messages}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    await screen.findByRole("option",{name:"target"});fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));
+    await screen.findByRole("option",{name:"target"});fireEvent.click(screen.getByRole("option",{name:"target"}));
     await waitFor(()=>expect(useToastStore.getState().toasts.some((toast)=>toast.action)).toBe(true));
     const toast=useToastStore.getState().toasts.find((item)=>item.action)!;
     expect(toast.type).toBe("success");
@@ -116,7 +116,7 @@ describe("Move To", () => {
   it("retains failed batch selections and details, and reports only moved IDs", async () => {
     vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[{message_id:"m2",error:"offline; queued"}]});const onMoved=vi.fn();
     mount(<MoveToButton messages={messages} onMoved={onMoved}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    await screen.findByRole("option",{name:"target"});fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));
+    await screen.findByRole("option",{name:"target"});fireEvent.click(screen.getByRole("option",{name:"target"}));
     await waitFor(()=>expect(onMoved).toHaveBeenCalledWith(["m1"],"source","target"));expect(moveMailMessages).toHaveBeenCalledWith("a",["m1","m2"],"source","target");
     expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m2"]);expect(useMailStore.getState().selectedMessageId).toBe("m2");expect(useMailStore.getState().selectedThreadId).toBe("t1");
     expect(screen.getByRole("alert").textContent).toContain("1 moved; 1 failed");expect(screen.getByRole("dialog")).toBeTruthy();
@@ -125,15 +125,24 @@ describe("Move To", () => {
     useMailStore.setState({activeFolderId:null});vi.mocked(listFolders).mockResolvedValue([source,target,keep]);
     vi.mocked(getMailMoveContext).mockResolvedValue({provider:"gmail",folder_ids_by_message:{m1:["source","keep"]}});
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByText("Move removes only the selected source label. Other labels are kept.");
-    expect((screen.getByRole("button",{name:"Move"}) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Source folder"),{target:{value:"keep"}});fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));
+    fireEvent.click(screen.getByRole("option",{name:"target"}));expect(moveMailMessages).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Source folder"),{target:{value:"keep"}});fireEvent.click(screen.getByRole("option",{name:"target"}));
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"keep","target"));
   });
   it("disables current/device-only targets and excludes drafts, outbox and foreign accounts", async () => {
     vi.mocked(listFolders).mockResolvedValue([source,target,folder("local",{remote_id:"__local_archive__"}),folder("drafts",{role:"drafts"}),folder("outbox",{remote_id:"__local_outbox__"})]);
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    const current=await screen.findByRole("option",{name:"source"});expect((current as HTMLOptionElement).disabled).toBe(true);
-    expect((screen.getByRole("option",{name:/local \(On this device\)/}) as HTMLOptionElement).disabled).toBe(true);expect(screen.queryByRole("option",{name:"drafts"})).toBeNull();expect(screen.queryByRole("option",{name:"outbox"})).toBeNull();
+    const current=await screen.findByRole("option",{name:"source"});expect(current.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("option",{name:/local \(On this device\)/}).getAttribute("aria-disabled")).toBe("true");expect(screen.queryByRole("option",{name:"drafts"})).toBeNull();expect(screen.queryByRole("option",{name:"outbox"})).toBeNull();
+  });
+  it("live-filters destinations by any part of the path and Enter moves to the highlighted match", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,keep]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
+    const search=screen.getByRole("combobox",{name:"Destination"});fireEvent.change(search,{target:{value:"RGE"}});
+    const opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["target"]);expect(opts[0].getAttribute("aria-selected")).toBe("true");expect(opts[0].querySelector("strong")?.textContent).toBe("rge");
+    fireEvent.change(search,{target:{value:"zzz"}});expect(screen.getByText("No folders match")).toBeTruthy();
+    fireEvent.change(search,{target:{value:"t"}});fireEvent.submit(search);
+    await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","target"));
   });
   it("does not invoke a move for drafts or mixed accounts", () => {
     const {rerender}=mount(<MoveToButton messages={[{...messages[0],is_draft:true}]}/>);expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
@@ -141,6 +150,6 @@ describe("Move To", () => {
   });
   it("keeps selection unchanged on network failure", async () => {
     vi.mocked(moveMailMessages).mockRejectedValue(new Error("network unavailable"));mount(<MoveToButton messages={messages}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
-    fireEvent.change(screen.getByLabelText("Destination"),{target:{value:"target"}});fireEvent.click(screen.getByRole("button",{name:"Move"}));expect((await screen.findByRole("alert")).textContent).toContain("network unavailable");expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m1","m2"]);
+    fireEvent.click(screen.getByRole("option",{name:"target"}));expect((await screen.findByRole("alert")).textContent).toContain("network unavailable");expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m1","m2"]);
   });
 });
