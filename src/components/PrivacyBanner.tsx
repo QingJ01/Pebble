@@ -38,21 +38,28 @@ export default function PrivacyBanner({ rendered, onLoadImages, onTrustSender }:
         <span>{t("privacy.blocked", { items: parts.join(` ${t("privacy.and")} `) })}</span>
       </div>
       {/* Hierarchy: one secondary (show images once) + ghost trust options, all 28px.
-          Trust only unblocks images; trackers stay blocked even for trusted senders,
-          so a tracker-only banner has no actions. */}
-      {rendered.images_blocked > 0 && (
-        <div className="privacy-banner__actions">
-          <Button size="sm" variant="secondary" onClick={onLoadImages}>
-            {t("privacy.loadImages")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => onTrustSender("images")}>
-            {t("privacy.trustImages", "Trust images")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => onTrustSender("all")}>
-            {t("privacy.trustSender", "Trust sender")}
-          </Button>
-        </div>
-      )}
+          "Trust images" only loads images; "Trust sender" also lets this sender's
+          trackers through, so it is the one action a tracker-only banner offers. */}
+      <div className="privacy-banner__actions">
+        {rendered.images_blocked > 0 && (
+          <>
+            <Button size="sm" variant="secondary" onClick={onLoadImages}>
+              {t("privacy.loadImages")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => onTrustSender("images")}>
+              {t("privacy.trustImages", "Trust images")}
+            </Button>
+          </>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          title={t("privacy.trustSenderHint", "Always load images and allow tracking from this sender")}
+          onClick={() => onTrustSender("all")}
+        >
+          {t("privacy.trustSender", "Trust sender")}
+        </Button>
+      </div>
     </div>
   );
 }

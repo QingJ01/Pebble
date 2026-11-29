@@ -19,12 +19,16 @@ function rendered(trackers: number, images: number): RenderedHtml {
 }
 
 describe("PrivacyBanner", () => {
-  it("shows no trust actions when only trackers are blocked", () => {
-    render(<PrivacyBanner rendered={rendered(1, 0)} onLoadImages={vi.fn()} onTrustSender={vi.fn()} />);
+  it("offers only Trust sender when only trackers are blocked", () => {
+    const onTrustSender = vi.fn();
+    render(<PrivacyBanner rendered={rendered(1, 0)} onLoadImages={vi.fn()} onTrustSender={onTrustSender} />);
 
-    // Trusting a sender never unblocks trackers, so offering it would do nothing.
-    expect(screen.getByRole("region")).toBeTruthy();
-    expect(screen.queryByRole("button")).toBeNull();
+    // Trusting images changes nothing here; trusting the sender lets its trackers through.
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Trust sender" }));
+    expect(onTrustSender).toHaveBeenCalledWith("all");
+    expect(buttons[0].getAttribute("title")).toBe("Always load images and allow tracking from this sender");
   });
 
   it("offers load and trust actions when images are blocked", () => {
