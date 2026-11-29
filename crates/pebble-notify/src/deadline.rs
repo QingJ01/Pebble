@@ -191,13 +191,19 @@ fn en_time(caps: &Captures) -> Option<(u32, u32)> {
         };
         return (h < 24 && m < 60).then_some((h, m));
     }
-    let h = group(caps, "h24")?.parse::<u32>().ok()?;
+    let raw_hour = group(caps, "h24")?;
+    let h = raw_hour.parse::<u32>().ok()?;
     let m = group(caps, "m24")?.parse::<u32>().ok()?;
     if h == 24 && m == 0 {
         return Some((23, 59));
     }
-    // "by Friday 5:00": nobody means 5 a.m.
-    let h = if (1..=7).contains(&h) { h + 12 } else { h };
+    // "by Friday 5:00": nobody means 5 a.m. A zero-padded hour ("07:00")
+    // is a 24-hour clock and means what it says.
+    let h = if (1..=7).contains(&h) && !raw_hour.starts_with('0') {
+        h + 12
+    } else {
+        h
+    };
     (h < 24 && m < 60).then_some((h, m))
 }
 
@@ -546,6 +552,15 @@ mod tests {
         assert_eq!(
             due("", "by Friday 09:30").as_deref(),
             Some("2026-12-04 09:30")
+        );
+        // A zero-padded early hour is the morning, not the evening.
+        assert_eq!(
+            due("", "Please reply by tomorrow 07:00.").as_deref(),
+            Some("2026-12-03 07:00")
+        );
+        assert_eq!(
+            due("", "by Friday 06:30").as_deref(),
+            Some("2026-12-04 06:30")
         );
         assert_eq!(due("", "截至今天，已完成80%"), None);
         assert_eq!(due("", "到今天为止我们收到了30份"), None);
