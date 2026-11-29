@@ -1549,6 +1549,21 @@ mod tests {
     }
 
     #[test]
+    fn trust_sender_still_filters_remote_loads_from_embedded_style_tags() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<html><head><style>@import url("https://cdn.example.com/mail.css"); .hero{color:red} .tracking{background:url("https://tracker.example.com/pixel")}</style></head><body><p class="hero tracking">Visible body</p></body></html>"#;
+        let result = guard.render_safe_html(
+            html,
+            &PrivacyMode::TrustSender("trusted@example.com".to_string()),
+        );
+
+        assert!(result.html.contains(".hero{color:red}"));
+        assert!(!result.html.contains("@import"));
+        assert!(!result.html.contains("cdn.example.com"));
+        assert!(!result.html.contains("tracker.example.com"));
+    }
+
+    #[test]
     fn off_preserves_external_stylesheet_links() {
         let guard = PrivacyGuard::new();
         let html = r#"<html><head><link rel="stylesheet" href="https://cdn.example.com/mail.css"></head><body><p>Visible body</p></body></html>"#;

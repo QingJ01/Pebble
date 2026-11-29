@@ -886,6 +886,7 @@
     "trustAll": "Trust sender",
     "trustSender": "Trust sender",
     "trustSenderHint": "Always load images and allow tracking from this sender",
+    "allowTracking": "Allow tracking from this sender",
     "settingsTitle": "Privacy & tracking",
     "defaultMode": "Default privacy mode",
     "strict": "Strict",

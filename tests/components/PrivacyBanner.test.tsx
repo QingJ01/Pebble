@@ -19,16 +19,29 @@ function rendered(trackers: number, images: number): RenderedHtml {
 }
 
 describe("PrivacyBanner", () => {
-  it("offers only Trust sender when only trackers are blocked", () => {
+  it("offers only to allow tracking when only trackers are blocked", () => {
     const onTrustSender = vi.fn();
     render(<PrivacyBanner rendered={rendered(1, 0)} onLoadImages={vi.fn()} onTrustSender={onTrustSender} />);
 
     // Trusting images changes nothing here; trusting the sender lets its trackers through.
     const buttons = screen.getAllByRole("button");
     expect(buttons).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Trust sender" }));
+    const allow = screen.getByRole("button", { name: "Allow tracking from this sender" });
+    fireEvent.click(allow);
     expect(onTrustSender).toHaveBeenCalledWith("all");
-    expect(buttons[0].getAttribute("title")).toBe("Always load images and allow tracking from this sender");
+    // The consequence is announced, not only shown on hover.
+    expect(allow.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(allow.getAttribute("aria-describedby")!)?.textContent)
+      .toBe("Always load images and allow tracking from this sender");
+  });
+
+  it("offers no trust for mail without a sender address", () => {
+    const { rerender } = render(
+      <PrivacyBanner rendered={rendered(1, 0)} onLoadImages={vi.fn()} onTrustSender={vi.fn()} canTrust={false} />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    rerender(<PrivacyBanner rendered={rendered(1, 2)} onLoadImages={vi.fn()} onTrustSender={vi.fn()} canTrust={false} />);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["privacy.loadImages"]);
   });
 
   it("offers load and trust actions when images are blocked", () => {

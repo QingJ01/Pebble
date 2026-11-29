@@ -9,6 +9,11 @@ pub async fn trust_sender(
     email: String,
     trust_type: TrustType,
 ) -> std::result::Result<(), PebbleError> {
+    if email.trim().is_empty() || !email.contains('@') {
+        return Err(PebbleError::Validation(
+            "This message has no sender address to trust".into(),
+        ));
+    }
     let sender = TrustedSender {
         account_id,
         email,

@@ -351,6 +351,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
           rendered={rendered}
           onLoadImages={handleLoadImages}
           onTrustSender={handleTrustSender}
+          canTrust={!!message?.from_address.trim()}
         />
       )}
 
