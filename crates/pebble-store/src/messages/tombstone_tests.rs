@@ -92,3 +92,49 @@ fn test_non_deleted_message_not_purged() {
     let fetched = store.get_message(&msg_id).unwrap();
     assert!(fetched.is_some());
 }
+
+#[test]
+fn restore_soft_deleted_message_clears_tombstone() {
+    let (store, id) = setup_store_with_message(true, Some(now_timestamp()));
+    assert_eq!(
+        store
+            .bulk_restore_soft_deleted(std::slice::from_ref(&id))
+            .unwrap(),
+        1
+    );
+    let message = store.get_message(&id).unwrap().unwrap();
+    assert!(!message.is_deleted);
+    assert_eq!(message.deleted_at, None);
+}
+
+#[test]
+fn restore_skips_tombstone_whose_uid_is_held_by_a_live_message() {
+    let (store, tombstone_id) = setup_store_with_message(true, Some(now_timestamp()));
+    let folder_ids = store.get_message_folder_ids(&tombstone_id).unwrap();
+    let mut live = store.get_message(&tombstone_id).unwrap().unwrap();
+    live.id = new_id();
+    live.is_deleted = false;
+    live.deleted_at = None;
+    store.insert_message(&live, &folder_ids).unwrap();
+
+    assert_eq!(
+        store
+            .bulk_restore_soft_deleted(std::slice::from_ref(&tombstone_id))
+            .unwrap(),
+        0
+    );
+    assert!(
+        store
+            .get_message(&tombstone_id)
+            .unwrap()
+            .unwrap()
+            .is_deleted
+    );
+    let account_id = live.account_id.clone();
+    assert_eq!(
+        store
+            .list_soft_deleted_imap_uids_by_folder(&account_id, &folder_ids[0])
+            .unwrap(),
+        vec![(tombstone_id, 999)]
+    );
+}

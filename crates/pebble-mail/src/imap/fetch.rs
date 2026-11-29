@@ -86,9 +86,7 @@ impl ImapProvider {
 
         macro_rules! do_fetch {
             ($s:expr) => {{
-                let mailbox_info =
-                    with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox))
-                        .await?;
+                let mailbox_info = select_mailbox($s, mailbox).await?;
 
                 let exists = mailbox_info.exists;
                 if exists == 0 {
@@ -106,14 +104,11 @@ impl ImapProvider {
                         return Ok(Vec::new());
                     }
                     let search_query = format!("UID {next_uid}:*");
-                    let searched_uids: Vec<u32> = with_imap_timeout(
-                        "UID SEARCH",
-                        IMAP_COMMAND_TIMEOUT_SECS,
-                        $s.uid_search(&search_query),
-                    )
-                    .await?
-                    .into_iter()
-                    .collect();
+                    let searched_uids: Vec<u32> =
+                        uid_search_strict($s, "UID SEARCH", &search_query)
+                            .await?
+                            .into_iter()
+                            .collect();
                     let fetch_uids = incremental_fetch_uids(Some(uid), &searched_uids);
                     if fetch_uids.is_empty() {
                         return Ok(Vec::new());
@@ -176,9 +171,7 @@ impl ImapProvider {
 
         macro_rules! do_fetch {
             ($s:expr) => {{
-                let mailbox_info =
-                    with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox))
-                        .await?;
+                let mailbox_info = select_mailbox($s, mailbox).await?;
                 if mailbox_info.exists == 0 || start_seq > mailbox_info.exists {
                     return Ok(Vec::new());
                 }
@@ -202,19 +195,14 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         let Some(criteria) = imap_since_search_criteria(cutoff, since_uid) else {
             return Ok((Vec::new(), mailbox_info.uid_next));
         };
-        let mut uids = with_imap_timeout(
-            "UID SEARCH",
-            IMAP_COMMAND_TIMEOUT_SECS,
-            sess.uid_search(&criteria),
-        )
-        .await?
-        .into_iter()
-        .collect::<Vec<_>>();
+        let mut uids = uid_search_strict(sess, "UID SEARCH", &criteria)
+            .await?
+            .into_iter()
+            .collect::<Vec<_>>();
         uids.sort_unstable();
         uids.dedup();
         Ok((uids, mailbox_info.uid_next))
@@ -271,8 +259,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let _ =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let _ = select_mailbox(sess, mailbox).await?;
         let requested: HashSet<_> = uids.iter().copied().collect();
         let mut fetched = Vec::with_capacity(requested.len());
         let mut fetched_uids = HashSet::with_capacity(requested.len());
@@ -320,7 +307,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        select_mailbox(sess, mailbox).await?;
         let mut sizes = Vec::with_capacity(uids.len());
         for uid_set in compress_uid_set(uids) {
             let fetches =
@@ -346,8 +333,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         let status = ImapMailboxStatus {
             uid_validity: mailbox_info.uid_validity,
             highest_modseq: mailbox_info.highest_modseq,
@@ -357,14 +343,10 @@ impl ImapProvider {
         if status.exists == 0 {
             return Ok((Vec::new(), status));
         }
-        let mut uids = with_imap_timeout(
-            "UID SEARCH",
-            IMAP_COMMAND_TIMEOUT_SECS,
-            sess.uid_search(criteria),
-        )
-        .await?
-        .into_iter()
-        .collect::<Vec<_>>();
+        let mut uids = uid_search_strict(sess, "UID SEARCH", criteria)
+            .await?
+            .into_iter()
+            .collect::<Vec<_>>();
         uids.sort_unstable();
         uids.dedup();
         Ok((uids, status))
@@ -380,21 +362,16 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         if mailbox_info.exists == 0
             || !should_search_incremental_uids(next_uid, mailbox_info.uid_next)
         {
             return Ok(Vec::new());
         }
-        let searched: Vec<u32> = with_imap_timeout(
-            "UID SEARCH",
-            IMAP_COMMAND_TIMEOUT_SECS,
-            sess.uid_search(format!("UID {next_uid}:*")),
-        )
-        .await?
-        .into_iter()
-        .collect();
+        let searched: Vec<u32> = uid_search_strict(sess, "UID SEARCH", format!("UID {next_uid}:*"))
+            .await?
+            .into_iter()
+            .collect();
         Ok(incremental_fetch_uids(Some(since_uid), &searched))
     }
 
@@ -408,19 +385,13 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         if mailbox_info.exists == 0 {
             return Ok(Vec::new());
         }
         let mut existing = Vec::new();
         for uid_set in compress_uid_set(uids) {
-            let hits = with_imap_timeout(
-                "UID SEARCH",
-                IMAP_COMMAND_TIMEOUT_SECS,
-                sess.uid_search(format!("UID {uid_set}")),
-            )
-            .await?;
+            let hits = uid_search_strict(sess, "UID SEARCH", format!("UID {uid_set}")).await?;
             existing.extend(hits);
         }
         existing.sort_unstable();
@@ -440,8 +411,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         if mailbox_info.exists == 0 {
             return Ok((Vec::new(), 0));
         }
@@ -471,8 +441,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         let status = ImapMailboxStatus {
             uid_validity: mailbox_info.uid_validity,
             highest_modseq: mailbox_info.highest_modseq,

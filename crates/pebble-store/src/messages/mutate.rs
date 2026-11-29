@@ -272,6 +272,43 @@ impl Store {
         })
     }
 
+    /// Undo soft deletes for messages the server still has. A message is
+    /// skipped when another live message already holds its UID in one of its
+    /// folders, so the restore never creates a duplicate UID. Returns the
+    /// number of messages restored.
+    pub fn bulk_restore_soft_deleted(&self, message_ids: &[String]) -> Result<usize> {
+        if message_ids.is_empty() {
+            return Ok(0);
+        }
+        self.with_write(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let now = pebble_core::now_timestamp();
+            let mut restored = 0;
+            {
+                let mut stmt = tx.prepare(
+                    "UPDATE messages SET is_deleted = 0, deleted_at = NULL, updated_at = ?1
+                     WHERE id = ?2 AND is_deleted = 1
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM message_folders own
+                           JOIN message_folders other ON other.folder_id = own.folder_id
+                           JOIN messages live ON live.id = other.message_id
+                           WHERE own.message_id = messages.id
+                             AND live.id != messages.id
+                             AND live.is_deleted = 0
+                             AND live.account_id = messages.account_id
+                             AND live.remote_id = messages.remote_id
+                       )",
+                )?;
+                for id in message_ids {
+                    restored += stmt.execute(params![now, id])?;
+                }
+            }
+            tx.commit()?;
+            Ok(restored)
+        })
+    }
+
     /// Physically delete messages and their folder associations immediately.
     pub fn hard_delete_messages(&self, ids: &[String]) -> Result<()> {
         if ids.is_empty() {

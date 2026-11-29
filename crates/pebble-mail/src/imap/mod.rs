@@ -449,6 +449,28 @@ pub fn folder_sort_order(role: &Option<FolderRole>) -> i32 {
 }
 
 #[cfg(test)]
+mod select_check_tests {
+    use super::check_select_complete;
+
+    #[test]
+    fn select_without_uidvalidity_is_a_connection_error() {
+        // What async-imap returns when the stream ends before the reply.
+        let truncated = async_imap::types::Mailbox::default();
+        let error = check_select_complete(&truncated).unwrap_err();
+        assert!(error.to_string().contains("connection closed"));
+    }
+
+    #[test]
+    fn select_with_uidvalidity_passes() {
+        let complete = async_imap::types::Mailbox {
+            uid_validity: Some(7),
+            ..Default::default()
+        };
+        assert!(check_select_complete(&complete).is_ok());
+    }
+}
+
+#[cfg(test)]
 mod tls_config_tests {
     use super::{
         build_native_tls_connector, build_tls_connector, imap_timeout_error, ImapConfig, SmtpConfig,

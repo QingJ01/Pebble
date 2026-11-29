@@ -23,6 +23,10 @@ struct FakeMailbox {
     messages: Vec<FakeMessage>,
     /// Every command line received, without its tag (for assertions).
     commands: Vec<String>,
+    /// Close the connection without replying to a command with this prefix.
+    hang_up_on: Option<&'static str>,
+    /// Answer a command with this prefix with a tagged NO.
+    refuse: Option<&'static str>,
 }
 
 type Shared = Arc<StdMutex<FakeMailbox>>;
@@ -231,11 +235,28 @@ async fn serve(listener: TcpListener, mailbox: Shared) {
                     continue;
                 };
                 let upper = command.to_ascii_uppercase();
-                let response = {
+                let (hang_up, refuse, response) = {
                     let mut mailbox = mailbox.lock().unwrap();
                     mailbox.commands.push(command.to_string());
-                    respond(&mut mailbox, command)
+                    let matches =
+                        |prefix: Option<&str>| prefix.is_some_and(|p| upper.starts_with(p));
+                    (
+                        matches(mailbox.hang_up_on),
+                        matches(mailbox.refuse),
+                        respond(&mut mailbox, command),
+                    )
                 };
+                if hang_up {
+                    // Dropping both halves closes the socket: the client
+                    // sees EOF in the middle of the command.
+                    return;
+                }
+                if refuse {
+                    let _ = write
+                        .write_all(format!("{tag} NO command refused\r\n").as_bytes())
+                        .await;
+                    continue;
+                }
                 let _ = write.write_all(&response).await;
                 if upper.starts_with("LOGOUT") {
                     let _ = write.write_all(b"* BYE logging out\r\n").await;
@@ -326,7 +347,7 @@ async fn backfill_page_then_reconcile_against_fake_imap_server() {
                 raw: raw_message(uid, &format!("Message {uid}")),
             })
             .collect(),
-        commands: Vec::new(),
+        ..Default::default()
     }));
     let port = start_fake_imap(Arc::clone(&mailbox)).await;
     let store = harness_store();
@@ -431,4 +452,152 @@ fn tempfile_dir() -> PathBuf {
 fn push_line(out: &mut Vec<u8>, text: impl AsRef<str>) {
     out.extend_from_slice(text.as_ref().as_bytes());
     out.extend_from_slice(b"\r\n");
+}
+
+/// Mailbox with messages 1..=n, synced into a fresh store.
+async fn synced_harness(n: u32) -> (Shared, Arc<Store>, SyncWorker, PathBuf, pebble_core::Folder) {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: (1..=n)
+            .map(|uid| FakeMessage {
+                uid,
+                seen: false,
+                raw: raw_message(uid, &format!("Message {uid}")),
+            })
+            .collect(),
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let worker = harness_worker(port, Arc::clone(&store), &dir);
+    worker.provider.connect().await.unwrap();
+    worker.initial_sync().await.unwrap();
+    let inbox = store
+        .list_folders("acct")
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role == Some(pebble_core::FolderRole::Inbox))
+        .unwrap();
+    // Let the first reconcile set the deletion baseline and verify
+    // tombstones, so later passes only run the checks a test triggers.
+    worker.reconcile_folder(&inbox).await.unwrap();
+    assert_eq!(inbox_subjects(&store).len(), n as usize);
+    (mailbox, store, worker, dir, inbox)
+}
+
+/// Issue #134: the server drops the connection in the middle of the UID
+/// SEARCH that checks for expunged messages. async-imap reports that as an
+/// empty result; reconcile must fail instead of emptying the folder. The
+/// strict search, the second look before emptying a folder and the SELECT
+/// completeness check each stop this on their own.
+#[tokio::test]
+async fn reconcile_keeps_messages_when_the_connection_drops_during_uid_search() {
+    let (mailbox, store, worker, dir, inbox) = synced_harness(3).await;
+    {
+        let mut mailbox = mailbox.lock().unwrap();
+        // A new message changes EXISTS/UIDNEXT so the deletion check runs.
+        mailbox.messages.push(FakeMessage {
+            uid: 9,
+            seen: false,
+            raw: raw_message(9, "Message 9"),
+        });
+        mailbox.messages.retain(|message| message.uid != 2);
+        mailbox.hang_up_on = Some("UID SEARCH");
+    }
+
+    let result = worker.reconcile_folder(&inbox).await;
+
+    assert!(result.is_err(), "a dropped search must be an error");
+    assert_eq!(
+        inbox_subjects(&store),
+        vec!["Message 1", "Message 2", "Message 3"],
+        "nothing may be deleted on a failed check"
+    );
+    let _ = worker.provider.disconnect().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn reconcile_keeps_messages_when_the_server_refuses_uid_search() {
+    let (mailbox, store, worker, dir, inbox) = synced_harness(3).await;
+    {
+        let mut mailbox = mailbox.lock().unwrap();
+        mailbox.messages.retain(|message| message.uid != 3);
+        mailbox.refuse = Some("UID SEARCH");
+    }
+
+    assert!(worker.reconcile_folder(&inbox).await.is_err());
+    assert_eq!(
+        inbox_subjects(&store),
+        vec!["Message 1", "Message 2", "Message 3"]
+    );
+
+    // Once the server answers again the real expunge goes through.
+    mailbox.lock().unwrap().refuse = None;
+    worker.reconcile_folder(&inbox).await.unwrap();
+    assert_eq!(inbox_subjects(&store), vec!["Message 1", "Message 2"]);
+    let _ = worker.provider.disconnect().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Folders emptied by the old bug come back on the first reconcile, while a
+/// soft-deleted message the server no longer has stays deleted.
+#[tokio::test]
+async fn reconcile_restores_soft_deleted_messages_the_server_still_has() {
+    let (mailbox, store, worker, dir, inbox) = synced_harness(3).await;
+    let ids: Vec<String> = store
+        .list_messages_by_folder(&inbox.id, 100, 0)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.id)
+        .collect();
+    store.bulk_soft_delete(&ids).unwrap();
+    // State written by an older version: no tombstone check done yet.
+    let mut cursor = worker
+        .stored_imap_folder_cursor_async(&inbox)
+        .await
+        .unwrap();
+    cursor.tombstones_verified = false;
+    let state = serialize_imap_folder_cursor(&cursor).unwrap();
+    store
+        .set_folder_sync_state("acct", &inbox.id, &state)
+        .unwrap();
+    mailbox
+        .lock()
+        .unwrap()
+        .messages
+        .retain(|message| message.uid != 3);
+    assert!(inbox_subjects(&store).is_empty());
+
+    worker.reconcile_folder(&inbox).await.unwrap();
+
+    assert_eq!(inbox_subjects(&store), vec!["Message 1", "Message 2"]);
+    assert!(
+        worker
+            .stored_imap_folder_cursor_async(&inbox)
+            .await
+            .unwrap()
+            .tombstones_verified
+    );
+
+    // The check is done once: an unchanged mailbox needs no further search.
+    let searches_before = mailbox
+        .lock()
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("UID SEARCH"))
+        .count();
+    worker.reconcile_folder(&inbox).await.unwrap();
+    let searches_after = mailbox
+        .lock()
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|c| c.starts_with("UID SEARCH"))
+        .count();
+    assert_eq!(searches_before, searches_after);
+    let _ = worker.provider.disconnect().await;
+    let _ = std::fs::remove_dir_all(dir);
 }

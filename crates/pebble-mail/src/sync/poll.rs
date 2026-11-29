@@ -177,11 +177,17 @@ impl SyncWorker {
             store.list_remote_ids_by_folder(&account_id, &folder_id)
         })
         .await?;
-        if !should_run_imap_deletion_diff(0, local_state.len()) {
+        let cursor = self.stored_imap_folder_cursor_async(folder).await?;
+        let account_id = self.base.account_id.clone();
+        let folder_id = folder.id.clone();
+        let tombstones = blocking_store(&self.base.store, move |store| {
+            store.list_soft_deleted_imap_uids_by_folder(&account_id, &folder_id)
+        })
+        .await?;
+        let recheck_tombstones = !cursor.tombstones_verified && !tombstones.is_empty();
+        if !should_run_imap_deletion_diff(0, local_state.len()) && !recheck_tombstones {
             return Ok(());
         }
-
-        let cursor = self.stored_imap_folder_cursor_async(folder).await?;
         let stored_modseq = cursor.highest_modseq.unwrap_or(0);
 
         // One SELECT gives UIDVALIDITY, HIGHESTMODSEQ, EXISTS and UIDNEXT.
@@ -286,11 +292,19 @@ impl SyncWorker {
 
         // Step 4: Detect deletions. Skipped when EXISTS/UIDNEXT prove that
         // nothing was expunged since the last verification; otherwise only
-        // the local UIDs are checked, in compressed chunks.
+        // the local UIDs (plus soft-deleted ones, see below) are checked, in
+        // compressed chunks.
         let mut new_baseline = None;
-        if imap_deletion_check_needed(cursor.deletion_baseline, status.exists, status.uid_next) {
-            let uids = local_uids(&local_state);
-            let server_uids = self
+        let mut tombstones_verified = false;
+        if recheck_tombstones
+            || imap_deletion_check_needed(cursor.deletion_baseline, status.exists, status.uid_next)
+        {
+            let live_uids = local_uids(&local_state);
+            let mut uids = live_uids.clone();
+            uids.extend(tombstones.iter().map(|(_, uid)| *uid));
+            uids.sort_unstable();
+            uids.dedup();
+            let mut server_uids = self
                 .provider
                 .inner()
                 .existing_uids_among(&folder.remote_id, &uids)
@@ -299,7 +313,60 @@ impl SyncWorker {
                 .iter()
                 .map(|(id, rid, _, _, _)| (id.clone(), rid.clone()))
                 .collect();
-            let deleted = reconcile::detect_deletions(&local_remote_ids, &server_uids);
+            let mut deleted = reconcile::detect_deletions(&local_remote_ids, &server_uids);
+            if imap_deletion_needs_second_look(deleted.len(), local_state.len(), status.exists) {
+                // Every local message gone while the mailbox is not empty is
+                // what a garbled server reply looks like. Ask again and keep
+                // anything either answer saw.
+                warn!(
+                    "Reconcile of {} would remove all {} local messages while the server reports {} present; verifying again",
+                    folder.name,
+                    local_state.len(),
+                    status.exists
+                );
+                let second = self
+                    .provider
+                    .inner()
+                    .existing_uids_among(&folder.remote_id, &live_uids)
+                    .await?;
+                server_uids.extend(second);
+                server_uids.sort_unstable();
+                server_uids.dedup();
+                deleted = reconcile::detect_deletions(&local_remote_ids, &server_uids);
+            }
+
+            // Soft-deleted messages whose UID the server still has were
+            // removed by mistake; bring them back unless a local change for
+            // them is still queued.
+            let present: HashSet<u32> = server_uids.iter().copied().collect();
+            let wrongly_deleted: Vec<String> = tombstones
+                .iter()
+                .filter(|(_, uid)| present.contains(uid))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let pending_restore = message_ids_with_pending_local_changes(
+                &self.base.store,
+                &self.base.account_id,
+                wrongly_deleted.clone(),
+            )
+            .await?;
+            let wrongly_deleted: Vec<String> = wrongly_deleted
+                .into_iter()
+                .filter(|id| !pending_restore.contains(id))
+                .collect();
+            if !wrongly_deleted.is_empty() {
+                let restored = blocking_store(&self.base.store, move |store| {
+                    store.bulk_restore_soft_deleted(&wrongly_deleted)
+                })
+                .await?;
+                if restored > 0 {
+                    info!(
+                        "Restored {} messages in {} that the server still has",
+                        restored, folder.name
+                    );
+                }
+            }
+            tombstones_verified = true;
             let pending = message_ids_with_pending_local_changes(
                 &self.base.store,
                 &self.base.account_id,
@@ -336,9 +403,15 @@ impl SyncWorker {
 
         // Step 5: Persist reconcile progress without touching fields owned by
         // polling (last_uid, backfill, retry list).
-        if new_modseq.is_some() || new_baseline.is_some() {
-            self.update_folder_cursor_reconcile_state(folder, new_modseq, new_baseline)
-                .await?;
+        let mark_tombstones_verified = tombstones_verified && !cursor.tombstones_verified;
+        if new_modseq.is_some() || new_baseline.is_some() || mark_tombstones_verified {
+            self.update_folder_cursor_reconcile_state(
+                folder,
+                new_modseq,
+                new_baseline,
+                mark_tombstones_verified,
+            )
+            .await?;
         }
 
         Ok(())
@@ -350,6 +423,7 @@ impl SyncWorker {
         folder: &pebble_core::Folder,
         new_modseq: Option<u64>,
         new_baseline: Option<ImapDeletionBaseline>,
+        tombstones_verified: bool,
     ) -> Result<()> {
         let mut cursor = self.stored_imap_folder_cursor_async(folder).await?;
         if let Some(modseq) = new_modseq {
@@ -357,6 +431,9 @@ impl SyncWorker {
         }
         if new_baseline.is_some() {
             cursor.deletion_baseline = new_baseline;
+        }
+        if tombstones_verified {
+            cursor.tombstones_verified = true;
         }
         let state = serialize_imap_folder_cursor(&cursor).ok_or_else(|| {
             PebbleError::Internal("Failed to serialize IMAP folder sync cursor".to_string())

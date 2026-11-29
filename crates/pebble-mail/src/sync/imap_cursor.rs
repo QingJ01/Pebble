@@ -29,6 +29,13 @@ pub(super) struct ImapFolderCursor {
     /// counts prove nothing was expunged since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) deletion_baseline: Option<ImapDeletionBaseline>,
+    /// Whether this folder's soft-deleted messages were checked against the
+    /// server at least once. Older versions could mark a whole folder as
+    /// expunged after a dropped connection; the first reconcile without this
+    /// flag re-checks every soft-deleted UID and restores the ones the server
+    /// still has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) tombstones_verified: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -233,6 +240,17 @@ pub(super) fn should_run_imap_deletion_diff(_server_exists: u32, local_count: us
     local_count > 0
 }
 
+/// Whether a deletion diff that would empty the folder must be confirmed by
+/// a second query before it is applied: it removes every local message
+/// while the server's SELECT still counts messages in the mailbox.
+pub(super) fn imap_deletion_needs_second_look(
+    deleted: usize,
+    local_count: usize,
+    server_exists: u32,
+) -> bool {
+    deleted > 0 && deleted == local_count && server_exists > 0
+}
+
 pub(super) fn can_seed_imap_polling_baseline_after_startup(initial_sync_succeeded: bool) -> bool {
     initial_sync_succeeded
 }
@@ -297,7 +315,14 @@ pub(super) fn is_retryable_imap_connection_error(error: &PebbleError) -> bool {
     };
     let lower = message.to_ascii_lowercase();
 
+    // OS error numbers stay the same whatever language the OS reports in
+    // (e.g. "断开的管道 (os error 32)"): EPIPE, ECONNRESET on Linux/macOS,
+    // and their Windows counterparts.
     lower.contains("os error 10053")
+        || lower.contains("os error 10054")
+        || lower.contains("os error 32)")
+        || lower.contains("os error 104)")
+        || lower.contains("os error 54)")
         || lower.contains("connection reset")
         || lower.contains("connection aborted")
         || lower.contains("broken pipe")

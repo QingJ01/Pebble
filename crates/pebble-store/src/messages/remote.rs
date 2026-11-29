@@ -499,6 +499,36 @@ impl Store {
         })
     }
 
+    /// Soft-deleted messages still linked to an IMAP folder, as
+    /// `(message_id, uid)`. Reconcile checks these against the server so a
+    /// message wrongly marked as expunged comes back.
+    pub fn list_soft_deleted_imap_uids_by_folder(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+    ) -> Result<Vec<(String, u32)>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT m.id, m.remote_id
+                 FROM messages m
+                 JOIN message_folders mf ON m.id = mf.message_id
+                 WHERE m.account_id = ?1 AND mf.folder_id = ?2 AND m.is_deleted = 1
+                   AND m.remote_id != '' AND m.remote_id NOT GLOB '*[^0-9]*'",
+            )?;
+            let rows = stmt.query_map(params![account_id, folder_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut results = Vec::new();
+            for row in rows {
+                let (id, remote_id) = row?;
+                if let Ok(uid) = remote_id.parse::<u32>() {
+                    results.push((id, uid));
+                }
+            }
+            Ok(results)
+        })
+    }
+
     pub fn list_cached_remote_ids_by_account(&self, account_id: &str) -> Result<Vec<String>> {
         self.with_read(|conn| {
             let mut stmt = conn.prepare(
