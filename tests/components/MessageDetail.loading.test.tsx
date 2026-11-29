@@ -45,6 +45,7 @@ vi.mock("../../src/hooks/useMessageLoader", () => ({
   }),
 }));
 vi.mock("../../src/features/agent/FollowUpButton", () => ({ default: () => null }));
+vi.mock("../../src/features/agent/AskPebbleButton", () => ({ default: () => null }));
 vi.mock("../../src/features/notify/SenderNotifyAction", () => ({ default: () => null }));
 vi.mock("../../src/hooks/useBilingualTranslation", () => ({
   useBilingualTranslation: () => ({

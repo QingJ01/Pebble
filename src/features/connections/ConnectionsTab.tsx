@@ -152,7 +152,7 @@ export default function ConnectionsTab() {
             <SettingsNotice tone="info">
               {t(
                 "connections.trust",
-                "Every new app must be approved here, and can only send, delete or move nothing. Any program running as you could ask to connect, so approve only apps you just set up.",
+                "Every new app must be approved here, and none can send, delete or move mail. Any program running as you could ask to connect, so approve only apps you just set up. Pebble can't tell apps apart for sure: app names are self-reported, and any program running under your account could use an approved connection.",
               )}
             </SettingsNotice>
           </>

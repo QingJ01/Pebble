@@ -9,7 +9,13 @@
 //!   (see [`tools`]); calls are rate limited per client and recorded in
 //!   the audit log without content.
 //! - **Trust boundary**: any process of the same user can ask to pair, so
-//!   every new pairing needs the user's approval in Pebble.
+//!   every new pairing needs the user's approval in Pebble. Both ends check
+//!   that the other runs as this user (socket in a private folder plus a
+//!   peer check on Unix; an owner-only pipe plus a server check on
+//!   Windows; see [`pebble_mcp::local`]). What can't be checked: the client
+//!   name is self-reported and any program running as the user can read
+//!   the stored token, so a grant really means "programs of this user",
+//!   not "only this app". The pairing dialog and Settings say so.
 
 pub mod server;
 pub mod tools;
@@ -38,15 +44,15 @@ fn short_hash(text: &str) -> String {
 }
 
 /// Where Pebble listens for this profile. Unix socket paths must stay
-/// short (about 100 bytes), so long data directories fall back to the
-/// user's private temporary directory.
+/// short (about 100 bytes), so long data directories fall back to a
+/// per-user private folder (never a shared temporary folder directly; the
+/// listener checks the folder before binding). On Windows the pipe name
+/// carries the user's SID, so users don't share a name.
 pub fn endpoint_for(data_dir: &Path) -> String {
     #[cfg(windows)]
     {
-        format!(
-            r"\\.\pipe\pebble-mcp-{}",
-            short_hash(&data_dir.to_string_lossy())
-        )
+        let user = pebble_mcp::local::current_user_sid().unwrap_or_default();
+        windows_pipe_name(&user, data_dir)
     }
     #[cfg(not(windows))]
     {
@@ -54,25 +60,45 @@ pub fn endpoint_for(data_dir: &Path) -> String {
         if in_data.to_string_lossy().len() < 100 {
             return in_data.to_string_lossy().into_owned();
         }
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        base.join(format!(
-            "pebble-mcp-{}.sock",
-            short_hash(&data_dir.to_string_lossy())
-        ))
-        .to_string_lossy()
-        .into_owned()
+        pebble_mcp::local::private_runtime_dir()
+            .join(format!("{}.sock", short_hash(&data_dir.to_string_lossy())))
+            .to_string_lossy()
+            .into_owned()
     }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_pipe_name(user_sid: &str, data_dir: &Path) -> String {
+    let hash = short_hash(&data_dir.to_string_lossy());
+    if user_sid.is_empty() {
+        format!(r"\\.\pipe\pebble-mcp-{hash}")
+    } else {
+        format!(r"\\.\pipe\pebble-mcp-{user_sid}-{hash}")
+    }
+}
+
+/// The program an MCP client should start: inside an AppImage that's the
+/// AppImage itself (`$APPIMAGE`), not the temporary mount it runs from.
+fn client_program(appimage: Option<std::ffi::OsString>) -> String {
+    if let Some(appimage) = appimage.filter(|p| !p.is_empty()) {
+        return std::path::PathBuf::from(appimage)
+            .to_string_lossy()
+            .into_owned();
+    }
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "pebble".into())
 }
 
 /// The command an MCP client should run.
 pub fn client_command(endpoint: &str) -> (String, Vec<String>) {
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "pebble".into());
+    let appimage = if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE")
+    } else {
+        None
+    };
     (
-        exe,
+        client_program(appimage),
         vec!["--mcp".into(), "--endpoint".into(), endpoint.to_string()],
     )
 }
@@ -102,8 +128,36 @@ mod tests {
             assert_eq!(short, "/tmp/p1/mcp.sock");
             assert!(long.len() < 104, "{long}");
         }
+        #[cfg(not(windows))]
+        assert!(
+            long.contains("pebble-mcp"),
+            "a private folder, not the bare temp folder: {long}"
+        );
         let (_, args) = client_command(&short);
         assert_eq!(args[0], "--mcp");
         assert_eq!(args[2], short);
+    }
+
+    #[test]
+    fn windows_pipe_names_carry_the_user() {
+        let a = windows_pipe_name("S-1-5-21-1-2-3-1001", Path::new("C:/p"));
+        let b = windows_pipe_name("S-1-5-21-1-2-3-1002", Path::new("C:/p"));
+        assert_ne!(a, b);
+        assert!(
+            a.starts_with(r"\\.\pipe\pebble-mcp-S-1-5-21-1-2-3-1001-"),
+            "{a}"
+        );
+        assert!(!a[9..].contains('\\'), "no backslash after the prefix");
+    }
+
+    #[test]
+    fn appimages_point_at_the_appimage() {
+        assert_eq!(
+            client_program(Some("/home/me/Pebble.AppImage".into())),
+            "/home/me/Pebble.AppImage"
+        );
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(client_program(None), exe.to_string_lossy());
+        assert_eq!(client_program(Some("".into())), exe.to_string_lossy());
     }
 }

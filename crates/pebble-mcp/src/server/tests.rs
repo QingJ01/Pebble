@@ -32,6 +32,7 @@ impl Connector for FakeApp {
                 (_, BridgeRequest::Pair { client }) => {
                     Ok(BridgeResponse::token(format!("tok-{client}")))
                 }
+                (_, BridgeRequest::Confirm { .. }) => Ok(BridgeResponse::ok(json!({}))),
                 (Mode::Revoked, BridgeRequest::Call { .. }) => {
                     Ok(BridgeResponse::error(ErrorCode::Unauthorized, "revoked"))
                 }
@@ -261,6 +262,7 @@ async fn pairs_and_calls_over_a_real_socket() {
                     BridgeRequest::Call { .. } => {
                         BridgeResponse::error(ErrorCode::Unauthorized, "no")
                     }
+                    BridgeRequest::Confirm { .. } => BridgeResponse::ok(json!({})),
                 };
                 let mut text = serde_json::to_string(&answer).unwrap();
                 text.push('\n');
@@ -317,4 +319,173 @@ async fn cancelled_calls_get_no_answer() {
         ids.push(serde_json::from_str::<Value>(&line).unwrap()["id"].clone());
     }
     assert_eq!(ids, vec![json!(8)], "only the ping is answered");
+}
+
+#[tokio::test]
+async fn a_stored_pairing_is_confirmed_and_a_failed_store_is_not() {
+    let b = bridge(Mode::Approve);
+    handle(&b, init("2025-06-18")).await;
+    handle(&b, call("mail_search")).await.unwrap();
+    let confirms: Vec<String> = b
+        .connector
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|r| match r {
+            BridgeRequest::Confirm { token } => Some(token.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(confirms, vec!["tok-Claude Desktop".to_string()]);
+
+    /// Storage that loses everything (no keychain, no home folder).
+    struct Forgetful;
+    impl TokenStore for Forgetful {
+        fn get(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set(&self, _: &str, _: &str) {}
+        fn delete(&self, _: &str) {}
+    }
+    let lost = Bridge::new(
+        FakeApp {
+            mode: Mutex::new(Mode::Approve),
+            seen: Mutex::new(Vec::new()),
+        },
+        Forgetful,
+    );
+    handle(&lost, init("2025-06-18")).await;
+    let r = handle(&lost, call("mail_search")).await.unwrap();
+    assert!(text(&r).contains("couldn't be stored"), "{}", text(&r));
+    assert!(
+        !lost
+            .connector
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, BridgeRequest::Confirm { .. })),
+        "nothing confirmed, so Pebble revokes the pairing"
+    );
+}
+
+#[tokio::test]
+async fn batches_and_unknown_tools_get_protocol_errors() {
+    let b = bridge(Mode::Approve);
+    let r = handle(&b, call("mail_send")).await.unwrap();
+    assert_eq!(r["error"]["code"], -32602);
+    assert_eq!(r["id"], 7);
+    assert!(
+        !b.connector
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, BridgeRequest::Call { .. })),
+        "never forwarded"
+    );
+
+    let input = format!(
+        "[{}]\n{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+    );
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    run_stdio(b, input.as_bytes(), server).await.unwrap();
+    let mut lines = BufReader::new(client).lines();
+    let mut answers = Vec::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        answers.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    answers.sort_by_key(|a| a["id"].as_i64().unwrap_or(0));
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["id"], Value::Null);
+    assert_eq!(answers[0]["error"]["code"], -32600);
+    assert_eq!(answers[1]["id"], 2);
+}
+
+/// Late cancellations are ignored, and a finished call leaves nothing
+/// behind that could swallow a later request with the same id.
+#[tokio::test]
+async fn cancellation_only_touches_requests_in_flight() {
+    struct SlowWhenAsked;
+    impl Connector for SlowWhenAsked {
+        fn send<'a>(&'a self, request: &'a BridgeRequest, _wait: Duration) -> ConnectFuture<'a> {
+            Box::pin(async move {
+                if let BridgeRequest::Call { args, .. } = request {
+                    if args["query"] == "slow" {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                }
+                Ok(BridgeResponse::ok(json!({"done": true})))
+            })
+        }
+    }
+    let tokens = MemoryTokens::default();
+    tokens.set("MCP client", "t");
+    let b = Bridge::new(SlowWhenAsked, tokens);
+    let (mut to_bridge, input) = tokio::io::duplex(64 * 1024);
+    let (output, from_bridge) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(run_stdio(b, input, output));
+    let mut answers = BufReader::new(from_bridge).lines();
+    let request = |id: i64, query: &str| {
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "mail_search", "arguments": {"query": query}}})
+        )
+    };
+    let cancel = |id: i64| {
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
+        )
+    };
+
+    to_bridge
+        .write_all(request(7, "fast").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(next_answer(&mut answers).await["id"], 7);
+    // Too late: already answered.
+    to_bridge.write_all(cancel(7).as_bytes()).await.unwrap();
+    to_bridge
+        .write_all(request(7, "fast").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(
+        next_answer(&mut answers).await["id"],
+        7,
+        "the id can be used again"
+    );
+
+    // In flight: cancelled, so only the ping after it is answered.
+    to_bridge
+        .write_all(request(7, "slow").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    to_bridge.write_all(cancel(7).as_bytes()).await.unwrap();
+    to_bridge
+        .write_all(format!("{}\n", json!({"jsonrpc": "2.0", "id": 8, "method": "ping"})).as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(next_answer(&mut answers).await["id"], 8);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    drop(to_bridge);
+    served.await.unwrap().unwrap();
+    assert!(
+        answers.next_line().await.unwrap().is_none(),
+        "the cancelled call never answers"
+    );
+}
+
+async fn next_answer(answers: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+    let line = tokio::time::timeout(Duration::from_secs(2), answers.next_line())
+        .await
+        .expect("an answer")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str::<Value>(&line).unwrap()
 }

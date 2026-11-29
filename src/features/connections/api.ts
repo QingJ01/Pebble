@@ -38,8 +38,13 @@ export interface McpAuditRow {
 
 export interface PendingPair {
   id: string;
+  /** Self-reported by the app: not proof of which app it is. */
   client: string;
   createdAt: number;
+  /** The program that connected, when the system says (Unix only). */
+  program?: string | null;
+  /** The program that started it, usually the MCP client app. */
+  launcher?: string | null;
 }
 
 export const MCP_PAIR_EVENT = "mcp:pair-request";

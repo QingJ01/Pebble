@@ -211,9 +211,21 @@ impl<'a> Capabilities<'a> {
         self.scope.contains_key(&message.account_id) && !message.is_deleted
     }
 
+    /// A message the assistant may act on: in scope, not deleted, not a
+    /// draft and not filed in spam or trash (as in search and read_thread).
     fn load(&self, message_id: &str) -> Result<Message, String> {
         match self.store.get_message(message_id) {
-            Ok(Some(message)) if self.in_scope(&message) => Ok(message),
+            Ok(Some(message))
+                if self.in_scope(&message)
+                    && !message.is_draft
+                    && !super::mail_search::outside_spam_and_trash(
+                        self.store,
+                        std::slice::from_ref(&message),
+                    )
+                    .is_empty() =>
+            {
+                Ok(message)
+            }
             Ok(_) => Err(format!(
                 "No message {message_id} in the accounts you may read"
             )),
@@ -272,9 +284,12 @@ impl<'a> Capabilities<'a> {
                 .as_str()
                 .ok_or_else(|| "message_id is required".to_string())
                 .and_then(|id| self.read_thread(id)),
-            "draft_email" => serde_json::from_value(args)
-                .map_err(|e| e.to_string())
-                .and_then(|a| self.draft_email(a)),
+            "draft_email" => {
+                let reply_all = args["reply_all"].as_bool().unwrap_or(false);
+                serde_json::from_value(args)
+                    .map_err(|e| e.to_string())
+                    .and_then(|a| self.draft_reply(a, reply_all))
+            }
             "follow_up" => serde_json::from_value(args)
                 .map_err(|e| e.to_string())
                 .and_then(|a| self.follow_up(a)),
@@ -443,10 +458,33 @@ impl<'a> Capabilities<'a> {
         }))
     }
 
+    #[cfg(test)]
     pub fn draft_email(&mut self, args: DraftArgs) -> Result<Value, String> {
+        self.draft_reply(args, false)
+    }
+
+    /// Prepare a draft (a reply when `reply_to_message_id` is given); with
+    /// `reply_all`, a reply also goes (cc) to the original's other
+    /// recipients.
+    pub fn draft_reply(&mut self, args: DraftArgs, reply_all: bool) -> Result<Value, String> {
         if args.body.trim().is_empty() {
             return Err("body is required".into());
         }
+        let body_chars = args.body.trim().chars().count();
+        if body_chars > MAX_DRAFT_BODY_CHARS {
+            return Err(format!(
+                "body is too long ({body_chars} characters; at most {MAX_DRAFT_BODY_CHARS})"
+            ));
+        }
+        if let Some(subject) = &args.subject {
+            let chars = subject.chars().count();
+            if chars > MAX_DRAFT_SUBJECT_CHARS {
+                return Err(format!(
+                    "subject is too long ({chars} characters; at most {MAX_DRAFT_SUBJECT_CHARS})"
+                ));
+            }
+        }
+        let mut reply_cc: Vec<String> = Vec::new();
         let (account_id, to, subject) = match args.reply_to_message_id.as_deref() {
             Some(id) => {
                 let original = self.load(id)?;
@@ -460,11 +498,40 @@ impl<'a> Capabilities<'a> {
                 } else {
                     vec![original.from_address.clone()]
                 };
-                let subject = if original.subject.to_lowercase().starts_with("re:") {
+                let subject = if has_reply_prefix(&original.subject) {
                     original.subject.clone()
                 } else {
                     format!("Re: {}", original.subject)
                 };
+                // Cc: the original's other people, with reply_all, plus any
+                // of them the model named. Never an address that isn't on
+                // the original (mail content could have suggested it), nor
+                // the account itself or someone already in `to`.
+                let people: Vec<String> = original
+                    .to_list
+                    .iter()
+                    .chain(original.cc_list.iter())
+                    .map(|a| a.address.trim().to_string())
+                    .filter(|a| looks_like_address(a))
+                    .collect();
+                let asked: Vec<String> = args
+                    .cc
+                    .iter()
+                    .flatten()
+                    .map(|a| a.trim().to_lowercase())
+                    .collect();
+                for address in people {
+                    let lower = address.to_lowercase();
+                    let wanted = reply_all || asked.contains(&lower);
+                    let excluded = lower == account_email.to_lowercase()
+                        || reply_to
+                            .iter()
+                            .chain(reply_cc.iter())
+                            .any(|t: &String| t.eq_ignore_ascii_case(&address));
+                    if wanted && !excluded {
+                        reply_cc.push(address);
+                    }
+                }
                 // A reply goes to the original's people, never to addresses
                 // the model picked (mail content could have suggested them).
                 (original.account_id.clone(), reply_to, subject)
@@ -496,7 +563,7 @@ impl<'a> Capabilities<'a> {
         };
         let reply = args.reply_to_message_id.is_some();
         let cc = if reply {
-            Vec::new()
+            reply_cc
         } else {
             args.cc.clone().unwrap_or_default()
         };
@@ -627,10 +694,9 @@ impl<'a> Capabilities<'a> {
             .collect();
         let waiting: Vec<Value> = self
             .store
-            .list_agent_events(200, None)
+            .open_agent_events("awaiting_reply", None)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|e| e.kind == "awaiting_reply" && e.resolution.is_none())
             .filter(|e| {
                 e.account_id
                     .as_ref()
@@ -646,6 +712,24 @@ impl<'a> Capabilities<'a> {
             .collect();
         Ok(json!({ "following": watches, "waiting_for_your_reply": waiting }))
     }
+}
+
+/// Longest draft body and subject the assistant may propose.
+const MAX_DRAFT_BODY_CHARS: usize = 20_000;
+const MAX_DRAFT_SUBJECT_CHARS: usize = 500;
+
+/// The subject already starts with a reply or forward prefix ("Re:",
+/// "RE：", "回复:", "答复：", "Fwd:"…), so a reply doesn't add "Re: ".
+fn has_reply_prefix(subject: &str) -> bool {
+    let lower = subject.trim_start().to_lowercase();
+    ["re", "fwd", "fw", "回复", "答复", "回覆", "轉寄", "转发"]
+        .iter()
+        .any(|prefix| {
+            lower
+                .strip_prefix(prefix)
+                .map(str::trim_start)
+                .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('：'))
+        })
 }
 
 /// Tool definitions (OpenAI function-calling format).
@@ -687,13 +771,14 @@ pub fn tool_definitions() -> Value {
         }},
         {"type": "function", "function": {
             "name": "draft_email",
-            "description": "Prepare a draft (a reply when reply_to_message_id is given). The user reviews and sends it; nothing is sent by this tool.",
+            "description": "Prepare a draft (a reply when reply_to_message_id is given). The user reviews and sends it; nothing is sent by this tool. A reply goes to the original's sender; its cc can only hold people on the original.",
             "parameters": {"type": "object", "properties": {
                 "reply_to_message_id": {"type": "string"},
+                "reply_all": {"type": "boolean", "description": "With reply_to_message_id: also cc everyone else on the original"},
                 "to": {"type": "array", "items": {"type": "string"}},
                 "cc": {"type": "array", "items": {"type": "string"}},
                 "subject": {"type": "string"},
-                "body": {"type": "string", "description": "Plain text body, in the language of the conversation being answered"}
+                "body": {"type": "string", "description": "Plain text body, in the language of the conversation being answered. No placeholders such as [Your name]: end without a signature if you don't know the user's name."}
             }, "required": ["body"]}
         }},
         {"type": "function", "function": {

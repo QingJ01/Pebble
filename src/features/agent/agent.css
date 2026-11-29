@@ -172,8 +172,17 @@
 
 .agent-msg__bubble p + p,
 .agent-msg__bubble p + ul,
-.agent-msg__bubble ul + p {
+.agent-msg__bubble ul + p,
+.agent-msg__bubble * + blockquote,
+.agent-msg__bubble blockquote + * {
   margin-top: var(--space-2);
+}
+
+.agent-msg__bubble blockquote {
+  margin: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-border);
+  color: var(--color-text-secondary);
 }
 
 .agent-msg__note {

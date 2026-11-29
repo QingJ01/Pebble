@@ -3,7 +3,7 @@
 //! - `message_signals`: bulk / auto-reply markers captured at sync time.
 //! - `sent_recipients`: addresses each account has written to, so triage
 //!   can tell people the user knows from strangers. Backfilled from stored
-//!   mail sent by the account.
+//!   mail sent by the account (never unsent drafts).
 //! - `sender_prefs`: VIP / muted senders (an address or `@domain`), per
 //!   account or for all accounts (`account_id = ''`).
 //! - `notify_prefs`: per-account notification preferences as JSON
@@ -11,6 +11,8 @@
 //!   `smart` for new ones).
 //! - `notification_log`: one row per notified-or-not new message; the
 //!   unique key makes delivery idempotent across retries and restarts.
+//! - `model_usage`: messages sent to the model for triage per local day
+//!   (the daily limit counts every one, answered or not).
 
 use super::{column_exists, set_schema_version, table_exists};
 use pebble_core::Result;
@@ -61,7 +63,12 @@ pub(super) fn apply_v24(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_notification_log_created
              ON notification_log(created_at);
          CREATE INDEX IF NOT EXISTS idx_notification_log_digest
-             ON notification_log(account_id, tier, seen_at, created_at);",
+             ON notification_log(account_id, tier, seen_at, created_at);
+
+         CREATE TABLE IF NOT EXISTS model_usage (
+             day_start INTEGER PRIMARY KEY,
+             sent INTEGER NOT NULL
+         ) WITHOUT ROWID;",
     )?;
 
     // Backfill who each account has written to. Partial test schemas may
@@ -74,7 +81,13 @@ pub(super) fn apply_v24(conn: &Connection) -> Result<()> {
                 Ok::<_, pebble_core::PebbleError>(ok && column_exists(&tx, "messages", column)?)
             })?;
     if can_backfill {
-        tx.execute_batch(
+        // A draft's recipients are not people the user has written to.
+        let not_draft = if column_exists(&tx, "messages", "is_draft")? {
+            " AND m.is_draft = 0"
+        } else {
+            ""
+        };
+        tx.execute_batch(&format!(
             "INSERT INTO sent_recipients (account_id, normalized_address, sent_count, last_sent_at)
              SELECT account_id, address, COUNT(*), MAX(date) FROM (
                  SELECT m.account_id AS account_id,
@@ -84,7 +97,7 @@ pub(super) fn apply_v24(conn: &Connection) -> Result<()> {
                  JOIN accounts a ON a.id = m.account_id
                       AND lower(trim(m.from_address)) = lower(trim(a.email)),
                       json_each(CASE WHEN json_valid(m.to_list) THEN m.to_list ELSE '[]' END) r
-                 WHERE m.is_deleted = 0
+                 WHERE m.is_deleted = 0{not_draft}
                  UNION ALL
                  SELECT m.account_id,
                         lower(trim(json_extract(r.value, '$.address'))),
@@ -93,12 +106,12 @@ pub(super) fn apply_v24(conn: &Connection) -> Result<()> {
                  JOIN accounts a ON a.id = m.account_id
                       AND lower(trim(m.from_address)) = lower(trim(a.email)),
                       json_each(CASE WHEN json_valid(m.cc_list) THEN m.cc_list ELSE '[]' END) r
-                 WHERE m.is_deleted = 0
+                 WHERE m.is_deleted = 0{not_draft}
              )
              WHERE address LIKE '%@%'
              GROUP BY account_id, address
-             ON CONFLICT(account_id, normalized_address) DO NOTHING;",
-        )?;
+             ON CONFLICT(account_id, normalized_address) DO NOTHING;"
+        ))?;
     }
 
     // Default notification mode: installs that already have accounts keep

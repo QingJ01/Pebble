@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use pebble_core::{Account, FolderRole, Message};
 use pebble_notify::{Decision, MessageFacts, Mode, Prefs, QuietHours, SenderPref, Tier};
 use pebble_rules::types::RuleAction;
+use pebble_store::notify::same_mailbox;
 use pebble_store::Store;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -178,12 +179,20 @@ impl TriageCache {
     }
 }
 
-/// Whether the message was sent by the account itself.
+/// Whether the message was sent by the account itself (also from a
+/// `+tag` address of it).
 pub fn is_from_account(message: &Message, account: &Account) -> bool {
+    same_mailbox(&message.from_address, &account.email)
+}
+
+/// Whether the account is in To: its address exactly, or with a `+tag`
+/// (`me+lists@example.com`). The account stores no other send-as
+/// addresses to match.
+pub fn addressed_to_account(message: &Message, account: &Account) -> bool {
     message
-        .from_address
-        .trim()
-        .eq_ignore_ascii_case(account.email.trim())
+        .to_list
+        .iter()
+        .any(|addr| same_mailbox(&addr.address, &account.email))
 }
 
 /// Model assist can't be turned on for Gmail accounts until Google's
@@ -241,11 +250,9 @@ pub fn gather_facts(
     let from_self = account
         .as_ref()
         .is_some_and(|a| is_from_account(message, a));
-    let to_me = !account_email.is_empty()
-        && message
-            .to_list
-            .iter()
-            .any(|addr| addr.address.trim().eq_ignore_ascii_case(&account_email));
+    let to_me = account
+        .as_ref()
+        .is_some_and(|a| addressed_to_account(message, a));
 
     let sender_pref = match store.sender_pref_for(&message.account_id, &message.from_address) {
         Ok(Some(kind)) if kind == "vip" => Some(SenderPref::Vip),
@@ -436,6 +443,58 @@ mod tests {
         let prefs = load_prefs(&store, "a3");
         assert_eq!(prefs.mode, Mode::All);
         assert!(prefs.model_assist);
+    }
+
+    #[test]
+    fn plus_addresses_are_the_account() {
+        let account = Account {
+            id: "a1".into(),
+            email: "Me@Example.com".into(),
+            display_name: "Me".into(),
+            color: None,
+            account_label: None,
+            provider_display_name: None,
+            provider: pebble_core::ProviderType::Imap,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let mut message = Message {
+            id: "m1".into(),
+            account_id: "a1".into(),
+            remote_id: "r1".into(),
+            message_id_header: None,
+            in_reply_to: None,
+            references_header: None,
+            thread_id: None,
+            subject: String::new(),
+            snippet: String::new(),
+            from_address: "ann@example.com".into(),
+            from_name: String::new(),
+            to_list: vec![pebble_core::EmailAddress {
+                name: None,
+                address: "me+orders@example.com".into(),
+            }],
+            cc_list: vec![],
+            bcc_list: vec![],
+            body_text: String::new(),
+            body_html_raw: String::new(),
+            has_attachments: false,
+            is_read: false,
+            is_starred: false,
+            is_draft: false,
+            date: 0,
+            remote_version: None,
+            is_deleted: false,
+            deleted_at: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(addressed_to_account(&message, &account));
+        assert!(!is_from_account(&message, &account));
+        message.to_list[0].address = "me.orders@example.com".into();
+        assert!(!addressed_to_account(&message, &account));
+        message.from_address = "ME+lists@example.com".into();
+        assert!(is_from_account(&message, &account));
     }
 
     #[test]

@@ -15,6 +15,12 @@
   min-width: 140px;
 }
 
+.notify-quiet-error {
+  margin: 0 0 var(--space-3);
+  color: var(--color-danger);
+  font-size: var(--font-sm);
+}
+
 .notify-sender-form {
   display: flex;
   flex-wrap: wrap;

@@ -31,11 +31,15 @@ import {
   useSenderPrefs,
   type NotifyMode,
   type NotifyPrefs,
+  type NotifySettings,
 } from "./api";
 import { reasonLabel, tierLabel } from "./labels";
 import { NotifyFeedback } from "./NotifyFeedback";
 import { useAgentModel } from "@/features/agent/model-api";
 import "./notify.css";
+
+/** A change to the defaults: a patch, or one built from the latest saved values (`null` = no change). */
+type PrefsChange = Partial<NotifyPrefs> | ((latest: NotifyPrefs) => Partial<NotifyPrefs> | null);
 
 const MODES: Array<{ mode: NotifyMode; titleKey: string; title: string; descKey: string; desc: string }> = [
   {
@@ -74,15 +78,19 @@ export default function NotificationsTab() {
   const queryClient = useQueryClient();
 
   const defaults = settings?.defaults;
+  const { update: savePrefs } = save;
+  // Built from the latest values, so quick edits don't undo each other.
   const saveDefaults = useCallback(
-    (patch: Partial<NotifyPrefs>) => {
-      if (!defaults) return;
-      save.mutate(
-        { accountId: null, prefs: { ...defaults, ...patch } },
+    (change: PrefsChange): boolean =>
+      savePrefs(
+        null,
+        (latest) => {
+          const patch = typeof change === "function" ? change(latest.defaults) : change;
+          return patch ? { ...latest.defaults, ...patch } : null;
+        },
         { onError: () => addToast({ message: t("notify.saveFailed", "Couldn't save notification settings"), type: "error" }) },
-      );
-    },
-    [defaults, save, addToast, t],
+      ),
+    [savePrefs, addToast, t],
   );
 
   async function handleTest() {
@@ -152,7 +160,11 @@ export default function NotificationsTab() {
                             queryClient.invalidateQueries({ queryKey: notifyKeys.settings }),
                           );
                         } else {
-                          save.mutate({ accountId: account.id, prefs: { ...(own ?? defaults), mode: value as NotifyMode, ownMode: true } });
+                          save.update(account.id, (latest) => ({
+                            ...(latest.accounts[account.id] ?? latest.defaults),
+                            mode: value as NotifyMode,
+                            ownMode: true,
+                          }));
                         }
                       }}
                     >
@@ -186,13 +198,14 @@ function ModelAssistSection({ defaults, own }: { defaults: NotifyPrefs; own: Rec
   const save = useSaveNotifyPrefs();
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   // An account without its own row follows the default mode.
-  const prefsOf = (id: string): NotifyPrefs => own[id] ?? { ...defaults, ownMode: false };
+  const prefsIn = (settings: NotifySettings, id: string): NotifyPrefs =>
+    settings.accounts[id] ?? { ...settings.defaults, ownMode: false };
+  const prefsOf = (id: string): NotifyPrefs => prefsIn({ defaults, accounts: own }, id);
   const assisted = accounts.filter((account) => prefsOf(account.id).modelAssist);
   const update = (id: string, patch: Partial<NotifyPrefs>) =>
-    save.mutate(
-      { accountId: id, prefs: { ...prefsOf(id), ...patch } },
-      { onError: (error) => toastError(error, "notify.saveFailed") },
-    );
+    save.update(id, (latest) => ({ ...prefsIn(latest, id), ...patch }), {
+      onError: (error) => toastError(error, "notify.saveFailed"),
+    });
   const shared = assisted[0] ? prefsOf(assisted[0].id) : defaults;
   return (
     <SettingsSection
@@ -272,10 +285,22 @@ function ModelAssistSection({ defaults, own }: { defaults: NotifyPrefs; own: Rec
   );
 }
 
-function QuietHoursSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (patch: Partial<NotifyPrefs>) => void }) {
+function QuietHoursSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (change: PrefsChange) => boolean }) {
   const { t } = useTranslation();
   const quiet = prefs.quietHours;
-  const update = (patch: Partial<typeof DEFAULT_QUIET_HOURS>) => onChange({ quietHours: { ...(quiet ?? DEFAULT_QUIET_HOURS), ...patch } });
+  const [sameTimes, setSameTimes] = useState(false);
+  const update = (patch: Partial<typeof DEFAULT_QUIET_HOURS>) => {
+    let same = false;
+    onChange((latest) => {
+      const next = { ...(latest.quietHours ?? DEFAULT_QUIET_HOURS), ...patch };
+      // Quiet hours that start when they end would cover nothing.
+      same = next.startMinute === next.endMinute;
+      return same ? null : { quietHours: next };
+    });
+    setSameTimes(same);
+  };
+  const toggle = (key: "allowWatch" | "allowVip") =>
+    onChange((latest) => (latest.quietHours ? { quietHours: { ...latest.quietHours, [key]: !latest.quietHours[key] } } : null));
   return (
     <SettingsSection
       title={t("notify.quietTitle", "Quiet hours")}
@@ -283,7 +308,10 @@ function QuietHoursSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: 
     >
       <Checkbox
         checked={!!quiet}
-        onChange={() => onChange({ quietHours: quiet ? null : DEFAULT_QUIET_HOURS })}
+        onChange={() => {
+          setSameTimes(false);
+          onChange((latest) => ({ quietHours: latest.quietHours ? null : DEFAULT_QUIET_HOURS }));
+        }}
         label={t("notify.quietEnable", "Use quiet hours")}
       />
       {quiet && (
@@ -312,15 +340,20 @@ function QuietHoursSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: 
               />
             </label>
           </div>
+          {sameTimes && (
+            <p className="notify-quiet-error" role="alert">
+              {t("notify.quietSameTimes", "Quiet hours need different start and end times.")}
+            </p>
+          )}
           <div className="settings-checks">
             <Checkbox
               checked={quiet.allowWatch}
-              onChange={() => update({ allowWatch: !quiet.allowWatch })}
+              onChange={() => toggle("allowWatch")}
               label={t("notify.quietAllowWatch", "Still notify for replies to your mail and followed threads")}
             />
             <Checkbox
               checked={quiet.allowVip}
-              onChange={() => update({ allowVip: !quiet.allowVip })}
+              onChange={() => toggle("allowVip")}
               label={t("notify.quietAllowVip", "Still notify for VIPs")}
             />
           </div>
@@ -330,7 +363,7 @@ function QuietHoursSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: 
   );
 }
 
-function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (patch: Partial<NotifyPrefs>) => void }) {
+function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (change: PrefsChange) => boolean }) {
   const { t } = useTranslation();
   const { data: model } = useAgentModel();
   return (
@@ -344,7 +377,7 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
       <div className="notify-proactive-row">
         <Checkbox
           checked={prefs.briefingEnabled}
-          onChange={() => onChange({ briefingEnabled: !prefs.briefingEnabled })}
+          onChange={() => onChange((latest) => ({ briefingEnabled: !latest.briefingEnabled }))}
           label={t("notify.briefingEnable", "Daily briefing at")}
         />
         <Input
@@ -363,7 +396,7 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
         <Checkbox
           checked={!!prefs.briefingSummary && !!model?.configured}
           disabled={!prefs.briefingEnabled || !model?.configured}
-          onChange={() => onChange({ briefingSummary: !prefs.briefingSummary })}
+          onChange={() => onChange((latest) => ({ briefingSummary: !latest.briefingSummary }))}
           label={t("notify.briefingSummary", "Start the briefing with a short AI summary")}
         />
         <p className="notify-proactive-note">
@@ -379,7 +412,7 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
       <div className="notify-proactive-row">
         <Checkbox
           checked={prefs.awaitingReplyEnabled}
-          onChange={() => onChange({ awaitingReplyEnabled: !prefs.awaitingReplyEnabled })}
+          onChange={() => onChange((latest) => ({ awaitingReplyEnabled: !latest.awaitingReplyEnabled }))}
           label={t("notify.awaitingEnable", "Remind me about mail waiting for my reply after")}
         />
         <Select

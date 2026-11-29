@@ -332,3 +332,186 @@ fn follow_up_creates_a_watch_and_recent_mail_lists_the_inbox() {
         .contains("Unknown"));
     assert!(caps.call("search_mail", "not json")["error"].is_string());
 }
+
+/// follow_up and draft_email refuse spam, trash and drafts, as reading does.
+#[test]
+fn actions_refuse_spam_trash_and_drafts() {
+    let f = setup();
+    for (id, role) in [
+        ("work-spam", FolderRole::Spam),
+        ("work-trash", FolderRole::Trash),
+    ] {
+        f.store
+            .insert_folder(&Folder {
+                id: id.into(),
+                account_id: "work".into(),
+                remote_id: id.into(),
+                name: id.into(),
+                folder_type: FolderType::Folder,
+                role: Some(role),
+                parent_id: None,
+                color: None,
+                is_system: true,
+                sort_order: 0,
+            })
+            .unwrap();
+    }
+    let mut message = put(
+        &f,
+        "ok",
+        "work",
+        "dana@partner.example",
+        "Hi",
+        "Hi",
+        "t1",
+        1,
+    );
+    for (id, folder) in [("spam", "work-spam"), ("trash", "work-trash")] {
+        message.id = id.into();
+        message.remote_id = id.into();
+        message.thread_id = Some(format!("t-{id}"));
+        f.store
+            .insert_message(&message, &[folder.to_string()])
+            .unwrap();
+    }
+    message.id = "draft".into();
+    message.remote_id = "draft".into();
+    message.thread_id = Some("t-draft".into());
+    message.is_draft = true;
+    f.store
+        .insert_message(&message, &["work-inbox".to_string()])
+        .unwrap();
+
+    let mut caps = Capabilities::new(&f.store, &f.search, work_scope());
+    for id in ["spam", "trash", "draft"] {
+        let follow = caps.call("follow_up", &format!(r#"{{"message_id": "{id}"}}"#));
+        assert!(follow["error"].is_string(), "follow_up {id}: {follow}");
+        let draft = caps.call(
+            "draft_email",
+            &format!(r#"{{"reply_to_message_id": "{id}", "body": "x"}}"#),
+        );
+        assert!(draft["error"].is_string(), "draft_email {id}: {draft}");
+    }
+    assert!(caps.drafts.is_empty() && caps.follow_ups.is_empty());
+    assert_eq!(
+        caps.call(
+            "draft_email",
+            r#"{"reply_to_message_id": "ok", "body": "x"}"#
+        )["status"],
+        "draft_ready"
+    );
+}
+
+#[test]
+fn drafts_have_a_length_limit() {
+    let f = setup();
+    let mut caps = Capabilities::new(&f.store, &f.search, work_scope());
+    let long_body = "a".repeat(20_001);
+    let error = caps
+        .draft_email(DraftArgs {
+            to: Some(vec!["x@y.example".into()]),
+            body: long_body,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("body is too long") && error.contains("20000"),
+        "{error}"
+    );
+    let error = caps
+        .draft_email(DraftArgs {
+            to: Some(vec!["x@y.example".into()]),
+            subject: Some("s".repeat(501)),
+            body: "Hi".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(error.contains("subject is too long"), "{error}");
+    assert!(caps
+        .draft_email(DraftArgs {
+            to: Some(vec!["x@y.example".into()]),
+            subject: Some("s".repeat(500)),
+            body: "b".repeat(20_000),
+            ..Default::default()
+        })
+        .is_ok());
+}
+
+#[test]
+fn replies_keep_reply_prefixes_and_can_reply_all() {
+    let f = setup();
+    let mut message = put(
+        &f,
+        "w1",
+        "work",
+        "dana@partner.example",
+        "回复：预算",
+        "Hi",
+        "t1",
+        1,
+    );
+    message.to_list = vec![
+        EmailAddress {
+            name: None,
+            address: "me@work.example".into(),
+        },
+        EmailAddress {
+            name: None,
+            address: "lee@partner.example".into(),
+        },
+    ];
+    message.id = "w2".into();
+    message.remote_id = "w2".into();
+    message.thread_id = Some("t2".into());
+    message.cc_list = vec![
+        EmailAddress {
+            name: None,
+            address: "Dana@partner.example".into(),
+        },
+        EmailAddress {
+            name: None,
+            address: "kim@partner.example".into(),
+        },
+    ];
+    f.store
+        .insert_message(&message, &["work-inbox".to_string()])
+        .unwrap();
+    let mut caps = Capabilities::new(&f.store, &f.search, work_scope());
+    caps.call(
+        "draft_email",
+        r#"{"reply_to_message_id": "w2", "body": "OK", "cc": ["kim@partner.example", "evil@x.example"]}"#,
+    );
+    let draft = &caps.drafts[0];
+    assert_eq!(draft.subject, "回复：预算");
+    assert_eq!(draft.to, vec!["dana@partner.example"]);
+    assert_eq!(
+        draft.cc,
+        vec!["kim@partner.example"],
+        "only the original's people"
+    );
+
+    caps.call(
+        "draft_email",
+        r#"{"reply_to_message_id": "w2", "reply_all": true, "body": "OK", "cc": ["evil@x.example"]}"#,
+    );
+    assert_eq!(
+        caps.drafts[1].cc,
+        vec!["lee@partner.example", "kim@partner.example"],
+        "everyone else, minus me, the sender and invented addresses"
+    );
+
+    for subject in [
+        "Re: x",
+        "RE: x",
+        "Re：x",
+        "回复: x",
+        "答复：x",
+        "Fwd: x",
+        "FW: x",
+    ] {
+        assert!(has_reply_prefix(subject), "{subject}");
+    }
+    for subject in ["Regarding: x", "Report", "x Re: y"] {
+        assert!(!has_reply_prefix(subject), "{subject}");
+    }
+}

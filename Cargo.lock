@@ -4117,9 +4117,11 @@ name = "pebble-mcp"
 version = "0.2.1"
 dependencies = [
  "keyring",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

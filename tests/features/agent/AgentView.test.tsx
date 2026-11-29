@@ -186,8 +186,27 @@ describe("AgentView", () => {
     wrap(<AgentView />);
     await within(await screen.findByRole("log")).findByText("Daily briefing");
     vi.advanceTimersByTime(3000);
-    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("mark_agent_events_read"));
+    // Only up to the newest message shown, not ones that arrive later.
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("mark_agent_events_read", { upTo: NOW - 100 }));
     vi.useRealTimers();
+  });
+
+  it("doesn't mark anything read while the window is in the background", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      wrap(<AgentView />);
+      await within(await screen.findByRole("log")).findByText("Daily briefing");
+      vi.advanceTimersByTime(5000);
+      expect(mockInvoke).not.toHaveBeenCalledWith("mark_agent_events_read", expect.anything());
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(3000);
+      await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("mark_agent_events_read", { upTo: NOW - 100 }));
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

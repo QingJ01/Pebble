@@ -11,6 +11,10 @@ pub enum BridgeRequest {
     /// Ask the user to approve a new client. Pebble answers when the user
     /// decides (or after a while with `pending`).
     Pair { client: String },
+    /// The bridge stored the token it got from pairing. Pebble revokes an
+    /// approved pairing that is never confirmed (nor used), so a bridge
+    /// that couldn't store its token leaves no connection behind.
+    Confirm { token: String },
     /// Run a tool with the client's token.
     Call {
         token: String,

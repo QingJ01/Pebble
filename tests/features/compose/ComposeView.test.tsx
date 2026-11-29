@@ -361,7 +361,7 @@ describe("ComposeView", () => {
     vi.mocked(createThreadWatch).mockClear();
     vi.mocked(queueControlledSend).mockResolvedValue({ id: "job", accountId: "account-1", subject: "Subject", dueAt: Math.floor(Date.now() / 1000) + 10, revision: 0, state: "pending", kind: "undo" });
     render(<ComposeView />);
-    fireEvent.click(screen.getByRole("button", { name: /Remind me if there/ }));
+    fireEvent.click(screen.getByRole("button", { name: "agent.composeFollowUp" }));
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createThreadWatch).toHaveBeenCalledOnce());
     const requestId = vi.mocked(queueControlledSend).mock.calls.at(-1)![2];
@@ -445,6 +445,22 @@ describe("ComposeView", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("counts replies to a scheduled send from when it goes out", async () => {
+    const { createThreadWatch } = await import("../../../src/features/agent/api");
+    vi.mocked(createThreadWatch).mockClear();
+    const due = new Date(Date.now() + 86400000);
+    const value = `${due.getFullYear()}-${String(due.getMonth()+1).padStart(2,"0")}-${String(due.getDate()).padStart(2,"0")}T12:30`;
+    const dueAt = new Date(value).getTime() / 1000;
+    vi.mocked(queueControlledSend).mockResolvedValue({ id: "job", accountId: "account-1", subject: "Subject", dueAt, revision: 0, state: "pending", kind: "scheduled" });
+    render(<ComposeView />);
+    fireEvent.click(screen.getByRole("button", { name: "agent.composeFollowUp" }));
+    fireEvent.click(screen.getByRole("button", { name: "sendControls.schedule" }));
+    fireEvent.change(document.querySelector('input[type="datetime-local"]')!, { target: { value } });
+    fireEvent.click(screen.getAllByRole("button", { name: "sendControls.schedule" })[1]);
+    await waitFor(() => expect(createThreadWatch).toHaveBeenCalledOnce());
+    expect(createThreadWatch).toHaveBeenCalledWith(expect.objectContaining({ startsAt: dueAt }));
   });
 
   it("persists the chosen local schedule with durable source ownership before closing", async () => {

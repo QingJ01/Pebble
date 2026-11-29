@@ -1606,7 +1606,11 @@ fn v24_backfills_who_each_account_has_written_to() {
               '[{"name":null,"address":"me@example.com"}]', '[]', 30, 0, 1, 1),
              ('gone', 'acct', 'r4', 'me@example.com',
               '[{"name":null,"address":"dave@example.com"}]', '[]', 40, 1, 1, 1),
-             ('bad', 'acct', 'r5', 'me@example.com', 'not json', '[]', 50, 0, 1, 1);"#,
+             ('bad', 'acct', 'r5', 'me@example.com', 'not json', '[]', 50, 0, 1, 1);
+           INSERT INTO messages (id, account_id, remote_id, from_address, to_list, cc_list,
+                                 date, is_deleted, is_draft, created_at, updated_at) VALUES
+             ('draft', 'acct', 'r6', 'me@example.com',
+              '[{"name":null,"address":"eve@example.com"}]', '[]', 60, 0, 1, 1, 1);"#,
     )
     .unwrap();
     run_migrations(&conn).unwrap();
@@ -1632,6 +1636,7 @@ fn v24_backfills_who_each_account_has_written_to() {
         "sender_prefs",
         "notify_prefs",
         "notification_log",
+        "model_usage",
     ] {
         assert!(table_exists(&conn, table).unwrap(), "{table}");
     }

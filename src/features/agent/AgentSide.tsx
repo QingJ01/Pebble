@@ -170,7 +170,7 @@ function Schedules() {
               <span className="agent-side__row-meta">
                 {prefs.awaitingReplyEnabled
                   ? hours < 24
-                    ? t("agent.routineAfterHours", "After {{n}} hours", { n: hours })
+                    ? t("agent.routineAfterHours", { count: hours, defaultValue: "After {{count}} hours" })
                     : t("agent.routineAfterDays", { count: hours / 24, defaultValue: "After {{count}} days" })
                   : t("agent.routineOff", "Off")}
               </span>

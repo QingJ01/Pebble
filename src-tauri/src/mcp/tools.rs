@@ -130,6 +130,8 @@ struct ProposeArgs {
     subject: Option<String>,
     body: String,
     account: Option<String>,
+    /// For a reply: also copy the original's other recipients.
+    reply_all: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -497,6 +499,34 @@ fn follow_up(
     })
 }
 
+/// Longest draft body a client may propose, in characters. Every proposal
+/// is stored (in the assistant's event list), so it must stay small.
+pub const MAX_DRAFT_BODY_CHARS: usize = 20_000;
+/// Longest subject, in characters.
+pub const MAX_DRAFT_SUBJECT_CHARS: usize = 500;
+
+fn check_draft_size(args: &ProposeArgs) -> Result<(), ToolError> {
+    if args.body.chars().count() > MAX_DRAFT_BODY_CHARS {
+        return Err((
+            ErrorCode::Invalid,
+            format!(
+                "The draft is too long: Pebble accepts up to {MAX_DRAFT_BODY_CHARS} characters. Shorten it and propose it again."
+            ),
+        ));
+    }
+    if args
+        .subject
+        .as_deref()
+        .is_some_and(|subject| subject.chars().count() > MAX_DRAFT_SUBJECT_CHARS)
+    {
+        return Err((
+            ErrorCode::Invalid,
+            format!("The subject is too long: Pebble accepts up to {MAX_DRAFT_SUBJECT_CHARS} characters."),
+        ));
+    }
+    Ok(())
+}
+
 fn propose_draft(
     store: &Store,
     search: &TantivySearch,
@@ -504,15 +534,19 @@ fn propose_draft(
     granted: &[Granted],
     args: ProposeArgs,
 ) -> Result<ToolResult, ToolError> {
+    check_draft_size(&args)?;
     let accounts = pick_account(granted, args.account.as_deref())?;
     let mut caps = Capabilities::new(store, search, scope_of(&accounts));
-    caps.draft_email(DraftArgs {
-        reply_to_message_id: args.reply_to_message_id.clone(),
-        to: args.to,
-        cc: args.cc,
-        subject: args.subject,
-        body: args.body,
-    })
+    caps.draft_reply(
+        DraftArgs {
+            reply_to_message_id: args.reply_to_message_id.clone(),
+            to: args.to,
+            cc: args.cc,
+            subject: args.subject,
+            body: args.body,
+        },
+        args.reply_all.unwrap_or(false),
+    )
     .map_err(|e| (ErrorCode::Invalid, e))?;
     let draft = caps
         .drafts
@@ -557,13 +591,10 @@ fn proposal_status(
     args: StatusArgs,
 ) -> Result<ToolResult, ToolError> {
     let event = store
-        .list_agent_events(1_000, None)
+        .get_agent_event(&args.proposal_id)
         .map_err(|e| (ErrorCode::Internal, e.to_string()))?
-        .into_iter()
-        .find(|e| {
-            e.id == args.proposal_id
-                && e.kind == "draft_proposal"
-                && e.payload["clientId"].as_str() == Some(client.id.as_str())
+        .filter(|e| {
+            e.kind == "draft_proposal" && e.payload["clientId"].as_str() == Some(client.id.as_str())
         })
         .ok_or_else(|| {
             (

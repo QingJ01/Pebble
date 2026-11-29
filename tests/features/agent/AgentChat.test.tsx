@@ -95,6 +95,30 @@ describe("assistant chat", () => {
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("agent_chat_send", { text: "And the contract?", accountIds: [], fromAccountId: "work", contextMessageId: null }));
   });
 
+  it("retries a question about a mail with that mail", async () => {
+    chat[2] = { ...chat[2], context: { messageId: "m9", accountId: "work", from: "Wei", subject: "Contract" } };
+    wrap();
+    const log = await screen.findByRole("log");
+    fireEvent.click(await within(log).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("agent_chat_send", { text: "And the contract?", accountIds: [], fromAccountId: "work", contextMessageId: "m9" }));
+  });
+
+  it("leaves Gmail accounts out of the scope choices", async () => {
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((command, args) =>
+      command === "list_accounts"
+        ? Promise.resolve([
+          { id: "work", email: "me@work.example", provider: "imap" },
+          { id: "home", email: "me@home.example", provider: "outlook" },
+          { id: "gm", email: "me@gmail.com", provider: "gmail" },
+        ])
+        : base(command, args));
+    wrap();
+    const scope = await screen.findByRole("combobox", { name: "Which accounts Pebble may read" });
+    const options = within(scope).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(["All accounts except Gmail", "me@work.example", "me@home.example"]);
+  });
+
   it("sends with Enter in the chosen scope and keeps Shift+Enter for new lines", async () => {
     wrap();
     const input = await screen.findByRole("textbox", { name: "Ask Pebble about your mail…" });
@@ -122,9 +146,23 @@ describe("assistant chat", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
+  it("asks about all accounts while the account list is loading", async () => {
+    chat = [];
+    useMailStore.setState({ activeAccountId: "gm" });
+    const base = mockInvoke.getMockImplementation()!;
+    // The list never arrives: "gm" might be Gmail, so it isn't the scope.
+    mockInvoke.mockImplementation((command, args) =>
+      command === "list_accounts" ? new Promise(() => {}) : base(command, args));
+    wrap();
+    fireEvent.click(await screen.findByRole("button", { name: "What's waiting for my reply?" }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("agent_chat_send", { text: "What's waiting for my reply?", accountIds: null, fromAccountId: "gm", contextMessageId: null }));
+    useMailStore.setState({ activeAccountId: "work" });
+  });
+
   it("suggests first questions when the chat is empty", async () => {
     chat = [];
     wrap();
+    await screen.findByRole("combobox", { name: "Which accounts Pebble may read" });
     fireEvent.click(await screen.findByRole("button", { name: "What's waiting for my reply?" }));
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("agent_chat_send", { text: "What's waiting for my reply?", accountIds: ["work"], fromAccountId: "work", contextMessageId: null }));
   });
@@ -176,5 +214,13 @@ describe("RichText", () => {
     expect(container.textContent).toContain("Hi <b>there</b>");
     expect(container.querySelectorAll("ol li")).toHaveLength(2);
     expect(container.querySelector("strong")?.textContent).toBe("two");
+  });
+
+  it("shows quoted lines as a quote without the > marks", () => {
+    const { container } = render(<RichText text={"Draft:\n\n> Hi Dana,\n>\n> **Yes**, next week works."} />);
+    const quote = container.querySelector("blockquote");
+    expect(quote?.textContent).toBe("Hi Dana,Yes, next week works.");
+    expect(container.textContent).not.toContain(">");
+    expect(quote?.querySelector("strong")?.textContent).toBe("Yes");
   });
 });

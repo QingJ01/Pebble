@@ -477,3 +477,34 @@ fn proposals_report_what_the_user_did() {
         .unwrap();
     assert_eq!(again["status"], "already_following");
 }
+
+#[test]
+fn oversized_drafts_are_refused_before_anything_is_stored() {
+    let f = setup();
+    let token = pair(&f, &[("work", "drafts")]);
+    let huge = "a".repeat(MAX_DRAFT_BODY_CHARS + 1);
+    let r = call(
+        &f,
+        &token,
+        TOOL_PROPOSE_DRAFT,
+        json!({"reply_to_message_id": "w1", "body": huge}),
+    );
+    assert_eq!(r.code, Some(ErrorCode::Invalid));
+    assert!(r.error.unwrap().contains("too long"));
+    let r = call(
+        &f,
+        &token,
+        TOOL_PROPOSE_DRAFT,
+        json!({"to": ["a@b.example"], "subject": "s".repeat(MAX_DRAFT_SUBJECT_CHARS + 1), "body": "Hi"}),
+    );
+    assert_eq!(r.code, Some(ErrorCode::Invalid));
+    assert!(f.store.list_agent_events(10, None).unwrap().is_empty());
+    // Exactly at the limit is fine (characters, not bytes).
+    let r = call(
+        &f,
+        &token,
+        TOOL_PROPOSE_DRAFT,
+        json!({"reply_to_message_id": "w1", "body": "é".repeat(MAX_DRAFT_BODY_CHARS)}),
+    );
+    assert!(r.ok, "{:?}", r.error);
+}

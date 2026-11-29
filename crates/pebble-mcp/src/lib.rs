@@ -5,8 +5,16 @@
 //! the mailbox: it forwards each tool call to the running Pebble app over a
 //! local socket (a named pipe on Windows), where pairing, grants, rate
 //! limits and the audit log are enforced. The token Pebble issues on
-//! pairing is kept in the system keychain.
+//! pairing is kept in the system keychain (or, where there is none, in a
+//! file only the user can read).
+//!
+//! Trust: both ends check that the other runs as the same user (see
+//! [`local`]). Pebble can't tell *which* program of that user is asking:
+//! the client's name comes from the client itself, and any program running
+//! as the user could also read the stored token. Approving a client means
+//! "programs of mine may use this access", not "only this app".
 
+pub mod local;
 pub mod protocol;
 pub mod server;
 pub mod transport;
@@ -14,7 +22,7 @@ pub mod transport;
 use serde_json::{json, Value};
 
 pub use server::{run_stdio, Bridge};
-pub use transport::{Connector, KeyringTokens, SocketConnector, TokenStore};
+pub use transport::{Connector, KeyringTokens, SocketConnector, TokenFile, TokenStore};
 
 /// The tools Pebble offers. What each one may return depends on the
 /// client's grant, which Pebble checks on every call.
@@ -108,7 +116,8 @@ pub fn tool_definitions() -> Value {
                     "cc": {"type": "array", "items": {"type": "string"}},
                     "subject": {"type": "string"},
                     "body": {"type": "string", "description": "Plain text"},
-                    "account": {"type": "string", "description": "Account to write from (its address), for new mail"}
+                    "account": {"type": "string", "description": "Account to write from (its address), for new mail"},
+                    "reply_all": {"type": "boolean", "description": "For a reply: also copy the original message's other recipients"}
                 },
                 "required": ["body"]
             },

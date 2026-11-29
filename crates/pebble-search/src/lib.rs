@@ -65,6 +65,10 @@ fn make_snippet(doc: &TantivyDocument, field: tantivy::schema::Field) -> String 
     }
 }
 
+/// The latest date a search bound may use: tantivy keeps dates as
+/// nanoseconds in an i64, so a larger value in seconds would overflow.
+pub const FAR_FUTURE_SECS: i64 = i64::MAX / 1_000_000_000;
+
 pub struct AdvancedSearchParams<'a> {
     pub text: Option<&'a str>,
     pub from: Option<&'a str>,
@@ -383,7 +387,27 @@ impl TantivySearch {
         Ok(hits)
     }
 
+    /// How many indexed messages match `params` (its `limit` is ignored).
+    /// Cheap: nothing is loaded.
+    pub fn advanced_count(&self, params: &AdvancedSearchParams<'_>) -> Result<usize> {
+        self.snapshot().count(params)
+    }
+
     pub fn advanced_search(&self, params: AdvancedSearchParams<'_>) -> Result<Vec<SearchHit>> {
+        self.snapshot().search(&params)
+    }
+
+    /// One consistent view of the index: counts and searches through it all
+    /// see the same documents, even if a commit lands in between.
+    pub fn snapshot(&self) -> Snapshot<'_> {
+        Snapshot {
+            engine: self,
+            searcher: self.reader.searcher(),
+        }
+    }
+
+    /// The query for `params`; `None` when nothing was asked for.
+    fn advanced_query(&self, params: &AdvancedSearchParams<'_>) -> Result<Option<BooleanQuery>> {
         let AdvancedSearchParams {
             text,
             from,
@@ -394,11 +418,9 @@ impl TantivySearch {
             has_attachment,
             folder_id,
             account_ids,
-            limit,
-        } = params;
+            limit: _,
+        } = *params;
         let ss = &self.schema;
-
-        let searcher = self.reader.searcher();
 
         let mut sub_queries: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
@@ -449,7 +471,7 @@ impl TantivySearch {
                 .unwrap_or(DateTime::from_timestamp_secs(0));
             let upper = date_to
                 .map(DateTime::from_timestamp_secs)
-                .unwrap_or(DateTime::from_timestamp_secs(i64::MAX / 1_000_000)); // far future
+                .unwrap_or(DateTime::from_timestamp_secs(FAR_FUTURE_SECS));
 
             let range_query = RangeQuery::new_date_bounds(
                 "date".to_string(),
@@ -476,9 +498,9 @@ impl TantivySearch {
             }
         }
 
-        // If no sub-queries, return empty
+        // If no sub-queries, there is nothing to look for
         if sub_queries.is_empty() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
 
         // Account filter (narrows a query; never a query on its own).
@@ -499,12 +521,63 @@ impl TantivySearch {
             sub_queries.push((Occur::Must, Box::new(BooleanQuery::new(accounts))));
         }
 
-        let bool_query = BooleanQuery::new(sub_queries);
+        Ok(Some(BooleanQuery::new(sub_queries)))
+    }
 
+    pub fn clear_index(&self) -> Result<()> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|e| PebbleError::Internal(format!("Lock poisoned: {e}")))?;
+
+        writer
+            .delete_all_documents()
+            .map_err(|e| PebbleError::Internal(format!("Failed to delete documents: {e}")))?;
+
+        writer
+            .commit()
+            .map_err(|e| PebbleError::Internal(format!("Failed to commit after clear: {e}")))?;
+
+        drop(writer); // release lock before reloading reader
+        self.reader
+            .reload()
+            .map_err(|e| PebbleError::Internal(format!("Failed to reload reader: {e}")))?;
+
+        Ok(())
+    }
+}
+
+/// A fixed view of the index (see [`TantivySearch::snapshot`]).
+pub struct Snapshot<'a> {
+    engine: &'a TantivySearch,
+    searcher: tantivy::Searcher,
+}
+
+impl Snapshot<'_> {
+    /// How many messages in this view match `params` (`limit` is ignored).
+    pub fn count(&self, params: &AdvancedSearchParams<'_>) -> Result<usize> {
+        let Some(query) = self.engine.advanced_query(params)? else {
+            return Ok(0);
+        };
+        self.searcher
+            .search(&query, &tantivy::collector::Count)
+            .map_err(|e| PebbleError::Internal(format!("Search failed: {e}")))
+    }
+
+    /// The `params.limit` most relevant matches in this view.
+    pub fn search(&self, params: &AdvancedSearchParams<'_>) -> Result<Vec<SearchHit>> {
+        let ss = &self.engine.schema;
+        let searcher = &self.searcher;
+        let Some(bool_query) = self.engine.advanced_query(params)? else {
+            return Ok(Vec::new());
+        };
+        let limit = params.limit;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let top_docs = searcher
             .search(&bool_query, &TopDocs::with_limit(limit))
             .map_err(|e| PebbleError::Internal(format!("Search failed: {e}")))?;
-
         let mut hits = Vec::with_capacity(top_docs.len());
         for (score, doc_addr) in top_docs {
             let doc: TantivyDocument = searcher
@@ -551,28 +624,6 @@ impl TantivySearch {
         }
 
         Ok(hits)
-    }
-
-    pub fn clear_index(&self) -> Result<()> {
-        let mut writer = self
-            .writer
-            .lock()
-            .map_err(|e| PebbleError::Internal(format!("Lock poisoned: {e}")))?;
-
-        writer
-            .delete_all_documents()
-            .map_err(|e| PebbleError::Internal(format!("Failed to delete documents: {e}")))?;
-
-        writer
-            .commit()
-            .map_err(|e| PebbleError::Internal(format!("Failed to commit after clear: {e}")))?;
-
-        drop(writer); // release lock before reloading reader
-        self.reader
-            .reload()
-            .map_err(|e| PebbleError::Internal(format!("Failed to reload reader: {e}")))?;
-
-        Ok(())
     }
 }
 
@@ -1025,5 +1076,85 @@ mod tests {
             "expected CC recipient to be searchable via to filter"
         );
         assert_eq!(hits[0].message_id, "msg-cc");
+    }
+
+    fn params<'a>(text: &'a str, accounts: &'a [String], limit: usize) -> AdvancedSearchParams<'a> {
+        AdvancedSearchParams {
+            text: Some(text),
+            from: None,
+            to: None,
+            subject: None,
+            date_from: None,
+            date_to: None,
+            has_attachment: None,
+            folder_id: None,
+            account_ids: accounts,
+            limit,
+        }
+    }
+
+    #[test]
+    fn account_filter_is_applied_in_the_index_before_the_limit() {
+        let engine = TantivySearch::open_in_memory().unwrap();
+        // Many better-matching messages in another account must not take
+        // the top slots: the filter runs in the index, before `limit`.
+        let mut batch = Vec::new();
+        for i in 0..30 {
+            let mut m = make_test_message(
+                &format!("noise-{i}"),
+                "invoice invoice",
+                "invoice",
+                "a@x.com",
+            );
+            m.account_id = "other".into();
+            batch.push((m, vec!["inbox".to_string()]));
+        }
+        let mut mine = make_test_message("mine", "about something", "one invoice", "b@x.com");
+        mine.account_id = "me".into();
+        batch.push((mine, vec!["inbox".to_string()]));
+        engine.index_messages_batch(&batch).unwrap();
+        engine.commit().unwrap();
+
+        let me = vec!["me".to_string()];
+        let hits = engine.advanced_search(params("invoice", &me, 3)).unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|h| h.message_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mine"]
+        );
+        assert_eq!(
+            engine.advanced_count(&params("invoice", &me, 0)).unwrap(),
+            1
+        );
+        let both = vec!["me".to_string(), "other".to_string()];
+        assert_eq!(
+            engine.advanced_count(&params("invoice", &both, 0)).unwrap(),
+            31
+        );
+    }
+
+    #[test]
+    fn a_snapshot_does_not_see_later_commits() {
+        let engine = TantivySearch::open_in_memory().unwrap();
+        engine
+            .index_message(&make_test_message("m1", "report", "report", "a@x.com"), &[])
+            .unwrap();
+        engine.commit().unwrap();
+        let snapshot = engine.snapshot();
+        engine
+            .index_message(&make_test_message("m2", "report", "report", "a@x.com"), &[])
+            .unwrap();
+        engine.commit().unwrap();
+        assert_eq!(snapshot.count(&params("report", &[], 0)).unwrap(), 1);
+        assert_eq!(
+            snapshot.search(&params("report", &[], 10)).unwrap().len(),
+            1
+        );
+        assert!(snapshot
+            .search(&params("report", &[], 0))
+            .unwrap()
+            .is_empty());
+        assert_eq!(engine.advanced_count(&params("report", &[], 0)).unwrap(), 2);
     }
 }

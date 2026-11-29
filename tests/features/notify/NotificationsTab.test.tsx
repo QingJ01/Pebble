@@ -35,13 +35,15 @@ function renderTab() {
 
 describe("NotificationsTab", () => {
   let saved: Array<{ accountId: string | null; prefs: NotifyPrefs }>;
+  let serverDefaults: NotifyPrefs;
   beforeEach(() => {
     saved = [];
+    serverDefaults = defaults;
     mockInvoke.mockReset();
     mockInvoke.mockImplementation((command, args) => {
       switch (command) {
         case "get_notify_settings":
-          return Promise.resolve({ defaults, accounts: {} });
+          return Promise.resolve({ defaults: serverDefaults, accounts: {} });
         case "list_accounts":
           return Promise.resolve([]);
         case "list_sender_prefs":
@@ -77,6 +79,39 @@ describe("NotificationsTab", () => {
     expect(await screen.findByText("@shop.example")).toBeTruthy();
     expect(await screen.findByText("Weekly deals")).toBeTruthy();
     expect(screen.getByText(/A rule marked it read/)).toBeTruthy();
+  });
+
+  it("builds each save on the previous one, so quick edits don't undo each other", async () => {
+    serverDefaults = { ...defaults, quietHours: { startMinute: 1320, endMinute: 420, allowWatch: true, allowVip: true } };
+    renderTab();
+    const from = await screen.findByLabelText("From");
+    const to = screen.getByLabelText("To");
+    fireEvent.change(from, { target: { value: "23:00" } });
+    fireEvent.change(to, { target: { value: "06:00" } });
+    await waitFor(() => expect(saved).toHaveLength(2));
+    expect(saved[1].prefs.quietHours).toMatchObject({ startMinute: 1380, endMinute: 360 });
+
+    fireEvent.click(screen.getByRole("button", { name: /Smart/ }));
+    fireEvent.click(screen.getByLabelText("Still notify for VIPs"));
+    await waitFor(() => expect(saved).toHaveLength(4));
+    expect(saved[3].prefs).toMatchObject({
+      mode: "smart",
+      quietHours: { startMinute: 1380, endMinute: 360, allowVip: false },
+    });
+  });
+
+  it("won't save quiet hours that start when they end", async () => {
+    serverDefaults = { ...defaults, quietHours: { startMinute: 1320, endMinute: 420, allowWatch: true, allowVip: true } };
+    renderTab();
+    fireEvent.change(await screen.findByLabelText("From"), { target: { value: "07:00" } });
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Quiet hours need different start and end times.",
+    );
+    expect(saved).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "21:00" } });
+    await waitFor(() => expect(saved.at(-1)?.prefs.quietHours).toMatchObject({ startMinute: 1260, endMinute: 420 }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the desktop notification switch and test button (moved from General)", async () => {
@@ -148,6 +183,30 @@ describe("SenderNotifyAction", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /Mute this sender/ }));
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("set_sender_pref", { accountId: null, pattern: "deals@shop.example", kind: "mute" }),
+    );
+  });
+
+  it("writes at the scope of the entry that applies now", async () => {
+    const { default: SenderNotifyAction } = await import("../../../src/features/notify/SenderNotifyAction");
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation((command) => {
+      if (command === "list_sender_prefs") {
+        return Promise.resolve([{ account_id: "a1", pattern: "deals@shop.example", kind: "vip", created_at: 1 }]);
+      }
+      if (command === "list_accounts") return Promise.resolve([{ id: "a1", email: "me@pebble.example" }]);
+      return Promise.resolve("deals@shop.example");
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <SenderNotifyAction accountId="a1" address="deals@shop.example" />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "VIP: always notifies" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Mute this sender/ }));
+    // A global entry would lose to the account's VIP entry and change nothing.
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("set_sender_pref", { accountId: "a1", pattern: "deals@shop.example", kind: "mute" }),
     );
   });
 

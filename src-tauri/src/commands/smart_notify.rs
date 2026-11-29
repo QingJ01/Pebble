@@ -38,6 +38,25 @@ pub async fn get_notify_settings(state: State<'_, AppState>) -> CmdResult<Notify
     })
 }
 
+/// Quiet hours must be within a day and must not start when they end
+/// (an empty range would silently turn them off).
+fn validate_quiet_hours(quiet: Option<pebble_notify::QuietHours>) -> CmdResult<()> {
+    let Some(quiet) = quiet else {
+        return Ok(());
+    };
+    if quiet.start_minute >= 24 * 60 || quiet.end_minute >= 24 * 60 {
+        return Err(PebbleError::Validation(
+            "Quiet hours must be within a day".into(),
+        ));
+    }
+    if quiet.start_minute == quiet.end_minute {
+        return Err(PebbleError::Validation(
+            "Quiet hours must start and end at different times".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Save preferences for an account, or the defaults when `account_id` is
 /// empty / absent.
 #[tauri::command]
@@ -47,13 +66,7 @@ pub async fn set_notify_prefs(
     account_id: Option<String>,
     prefs: NotifyPrefsRecord,
 ) -> CmdResult<()> {
-    if let Some(quiet) = prefs.quiet_hours {
-        if quiet.start_minute >= 24 * 60 || quiet.end_minute >= 24 * 60 {
-            return Err(PebbleError::Validation(
-                "Quiet hours must be within a day".into(),
-            ));
-        }
-    }
+    validate_quiet_hours(prefs.quiet_hours)?;
     if prefs.model_assist {
         if let Some(account) = account_id
             .as_deref()
@@ -81,6 +94,7 @@ pub async fn set_notify_prefs(
 #[tauri::command]
 pub async fn reset_account_notify_prefs(
     state: State<'_, AppState>,
+    app: AppHandle,
     account_id: String,
 ) -> CmdResult<()> {
     if account_id.is_empty() {
@@ -88,7 +102,9 @@ pub async fn reset_account_notify_prefs(
             "The defaults cannot be reset".into(),
         ));
     }
-    state.store.delete_notify_prefs(&account_id)
+    state.store.delete_notify_prefs(&account_id)?;
+    let _ = app.emit(events::NOTIFY_CHANGED, ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -268,4 +284,29 @@ pub async fn notify_feedback(
         sender: message.from_address.trim().to_lowercase(),
         suggest,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pebble_notify::QuietHours;
+
+    fn quiet(start_minute: u16, end_minute: u16) -> Option<QuietHours> {
+        Some(QuietHours {
+            start_minute,
+            end_minute,
+            allow_watch: true,
+            allow_vip: true,
+        })
+    }
+
+    #[test]
+    fn quiet_hours_that_start_when_they_end_are_rejected() {
+        assert!(validate_quiet_hours(None).is_ok());
+        assert!(validate_quiet_hours(quiet(22 * 60, 7 * 60)).is_ok());
+        assert!(validate_quiet_hours(quiet(9 * 60, 17 * 60)).is_ok());
+        let err = validate_quiet_hours(quiet(22 * 60, 22 * 60)).unwrap_err();
+        assert!(err.to_string().contains("different times"), "{err}");
+        assert!(validate_quiet_hours(quiet(0, 24 * 60)).is_err());
+    }
 }

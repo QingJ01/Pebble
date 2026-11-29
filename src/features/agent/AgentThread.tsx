@@ -156,6 +156,8 @@ function resolutionText(t: TFunction, resolution: AgentResolution): string {
       return days === 1 ? t("agent.replyLater", "Remind me tomorrow") : t("agent.replyLaterDays", "Remind me in {{n}} days", { n: days });
     case "no_reply":
       return t("agent.replyNoReply", "No reply needed");
+    case "expired":
+      return t("agent.replyExpired", "No longer waiting");
     default:
       return "";
   }
@@ -648,6 +650,19 @@ export function RichText({ text }: { text: string }) {
         const lines = block.split("\n").filter((line) => line.trim() !== "");
         if (lines.length === 0) return null;
         const bullet = /^\s*(?:[-*•]|\d+[.)])\s+/;
+        const quote = /^\s*>\s?/;
+        if (lines.every((line) => quote.test(line))) {
+          return (
+            <blockquote key={index}>
+              {lines.map((line, i) => (
+                <span key={i}>
+                  {i > 0 && <br />}
+                  {inline(line.replace(quote, ""), `${index}-${i}`)}
+                </span>
+              ))}
+            </blockquote>
+          );
+        }
         if (lines.every((line) => bullet.test(line))) {
           const ordered = /^\s*\d/.test(lines[0]);
           const items = lines.map((line, i) => <li key={i}>{inline(line.replace(bullet, ""), `${index}-${i}`)}</li>);
@@ -829,7 +844,10 @@ const SUGGESTIONS: Array<{ key: string; fallback: string }> = [
 function Composer({ running, onStop, showSuggestions }: { running: string[]; onStop: () => void; showSuggestions: boolean }) {
   const { t } = useTranslation();
   const { data: model, isLoading } = useAgentModel();
-  const { data: accounts = [] } = useAccountsQuery();
+  const { data: allAccounts = [], isSuccess: accountsLoaded } = useAccountsQuery();
+  // Gmail stays out of the assistant until Google's policy is checked (#107).
+  const accounts = allAccounts.filter((account) => account.provider !== "gmail");
+  const hasGmail = accounts.length < allAccounts.length;
   const activeAccountId = useMailStore((s) => s.activeAccountId);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
@@ -837,7 +855,12 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
   const askContext = useAskContext((s) => s.context);
   const setAskContext = useAskContext((s) => s.setContext);
   const [text, setText] = useState("");
-  const [scope, setScope] = useState<string>(() => activeAccountId ?? "all");
+  const [chosenScope, setScope] = useState<string>(() => activeAccountId ?? "all");
+  // A Gmail account (or one that's gone) can't be the scope: use all. So
+  // is any account before the list has loaded (it might be Gmail).
+  const scope = chosenScope !== "all" && (!accountsLoaded || !accounts.some((account) => account.id === chosenScope))
+    ? "all"
+    : chosenScope;
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Asking about a mail: search its account, and be ready to type.
@@ -942,7 +965,9 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
             onChange={(event) => setScope(event.target.value)}
             aria-label={t("agent.scope", "Which accounts Pebble may read")}
           >
-            <option value="all">{t("agent.scopeAll", "All accounts")}</option>
+            <option value="all">
+              {hasGmail ? t("agent.scopeAllNoGmail", "All accounts except Gmail") : t("agent.scopeAll", "All accounts")}
+            </option>
             {accounts.map((account) => (
               <option key={account.id} value={account.id}>{account.account_label || account.email}</option>
             ))}
@@ -1013,12 +1038,30 @@ export default function AgentThread() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blocks.length, events, chat.length, running.length, progress]);
 
+  // Mark read only what is shown (up to the newest unread message on
+  // screen, not ones that arrived after the list was fetched) and only
+  // while the window is actually visible.
+  const newestUnread = hasUnread
+    ? Math.max(...events.filter((event) => !event.readAt).map((event) => event.createdAt))
+    : null;
   useEffect(() => {
-    if (!hasUnread) return;
-    const timer = window.setTimeout(() => markRead.mutate(), 2500);
-    return () => window.clearTimeout(timer);
+    if (newestUnread === null) return;
+    let timer: number | undefined;
+    const arm = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (document.visibilityState === "visible") {
+        timer = window.setTimeout(() => markRead.mutate(newestUnread), 2500);
+      }
+    };
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => {
+      document.removeEventListener("visibilitychange", arm);
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasUnread]);
+  }, [newestUnread]);
 
   const onScroll = () => {
     const node = scrollRef.current;
@@ -1081,7 +1124,10 @@ export default function AgentThread() {
                   <ChatAnswer
                     entry={item.entry}
                     question={questionFor(item.entry.runId)}
-                    onRetry={(text) => send.mutate({ text, accountIds: questionFor(item.entry.runId)?.scope ?? null })}
+                    onRetry={(text) => {
+                      const question = questionFor(item.entry.runId);
+                      send.mutate({ text, accountIds: question?.scope ?? null, contextMessageId: question?.context?.messageId ?? null });
+                    }}
                   />
                 )}
                 {item.kind === "typing" && <Typing progress={progress[item.runId]} onStop={() => cancel.mutate(item.runId)} />}

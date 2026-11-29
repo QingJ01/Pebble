@@ -11,21 +11,26 @@
 //! - no model, a slow or failing one, a malformed answer, too many messages
 //!   at once or the daily limit: the rule decision stands, logged as
 //!   `model_fallback`;
-//! - the model's "why" line is kept with the decision and shown as AI text.
+//! - the daily limit counts every message sent to the model, whatever came
+//!   back (an unsure or malformed answer, an error, a timeout);
+//! - the model's "why" line is kept with the decision and shown as AI text,
+//!   only when its verdict was used;
+//! - an answer that comes back after the stale sweep settled the message
+//!   changes nothing and never notifies.
 
 use std::time::Duration;
 
 use pebble_core::{now_timestamp, Message};
 use pebble_notify::triage_model::{
-    parse_response, redact_codes, system_prompt, usable_model_deadline, user_prompt, Correction,
-    TriageAnswer, TriageItem, MAX_BATCH, MIN_CONFIDENCE,
+    parse_response, received_label, redact_codes, system_prompt, usable_model_deadline,
+    user_prompt, Correction, TriageAnswer, TriageItem, MAX_BATCH, MIN_CONFIDENCE,
 };
 use pebble_notify::{apply_model_verdict, Decision, Reason, Tier};
 use pebble_store::Store;
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
-use crate::agent::llm::{ChatMessage, Llm, OpenAiCompatible};
+use crate::agent::llm::{ChatMessage, OpenAiCompatible};
 use crate::commands::agent_model::{chat_completions_url, load_config};
 use crate::commands::indexing::{send_planned_notifications, NotifyItem};
 use crate::commands::network::get_global_proxy_raw;
@@ -80,6 +85,7 @@ pub fn triage_items(candidates: &[ModelCandidate]) -> Vec<TriageItem> {
             known_contact: c.known_contact,
             times_user_wrote: c.times_user_wrote,
             automated: c.automated,
+            received: received_label(crate::deadlines::local_naive(c.message.date)),
             body: c.prefs.model_send_body.then(|| body_for_model(&c.message)),
         })
         .collect()
@@ -101,6 +107,63 @@ pub fn settle(candidate: &ModelCandidate, answer: Option<&TriageAnswer>, minute:
             ..candidate.triaged.decision.clone()
         },
     }
+}
+
+/// What is stored with a settled decision: the model's "why" line and
+/// confidence, only when its verdict decided (an unsure answer leaves the
+/// rule decision, which must not carry AI text).
+pub fn model_explanation(
+    decision: &Decision,
+    answer: Option<&TriageAnswer>,
+) -> (Option<String>, Option<f32>) {
+    match (answer, &decision.reason) {
+        (Some(answer), Reason::Model(_)) => {
+            (answer.verdict.why.clone(), Some(answer.verdict.confidence))
+        }
+        _ => (None, None),
+    }
+}
+
+/// Store the decision for one held message. `Some` when it was settled
+/// now; `None` when it was settled already (the stale sweep got there
+/// first) or the store failed, so it must not notify.
+pub fn settle_held(
+    store: &Store,
+    candidate: &ModelCandidate,
+    answer: Option<&TriageAnswer>,
+    minute: u16,
+) -> Option<Decision> {
+    let decision = settle(candidate, answer, minute);
+    let (why, confidence) = model_explanation(&decision, answer);
+    match store.update_notification_decision(
+        &candidate.triaged.account_id,
+        &candidate.triaged.message_key,
+        tier_code(decision.tier),
+        &decision.reason.code(),
+        why.as_deref(),
+        confidence,
+    ) {
+        Ok(true) => Some(decision),
+        Ok(false) => None,
+        Err(e) => {
+            warn!("Failed to store model decision: {e}");
+            None
+        }
+    }
+}
+
+/// Count `count` messages against today's limit before they are sent.
+/// `Err` when they would go over it (nothing is counted then).
+pub fn reserve_model_usage(store: &Store, count: usize, day_start: i64) -> Result<(), String> {
+    let used = store
+        .model_usage_since(day_start)
+        .map_err(|e| format!("couldn't read the daily count: {e}"))?;
+    if used as usize + count > DAILY_LIMIT as usize {
+        return Err("daily limit reached".into());
+    }
+    store
+        .add_model_usage(day_start, count as u32)
+        .map_err(|e| format!("couldn't count the request: {e}"))
 }
 
 fn local_midnight_ts() -> i64 {
@@ -148,13 +211,6 @@ async fn ask_model(
     if candidates.len() > MAX_BATCH {
         return Err(format!("{} messages at once", candidates.len()));
     }
-    let used = state
-        .store
-        .count_model_decisions_since(local_midnight_ts())
-        .unwrap_or(0);
-    if used + candidates.len() as u32 > DAILY_LIMIT {
-        return Err("daily limit reached".into());
-    }
     let config = load_config(state)
         .map_err(|e| e.to_string())?
         .filter(|c| !c.endpoint.is_empty() && !c.model.is_empty())
@@ -178,7 +234,10 @@ async fn ask_model(
         ChatMessage::system(system_prompt(&now_local)),
         ChatMessage::user(user_prompt(&items, &corrections(&state.store, candidates))),
     ];
-    let reply = tokio::time::timeout(MODEL_TIMEOUT, llm.complete(&messages, None))
+    // Counted before sending, so failed, unsure and malformed answers
+    // count too.
+    reserve_model_usage(&state.store, candidates.len(), local_midnight_ts())?;
+    let reply = tokio::time::timeout(MODEL_TIMEOUT, llm.complete_quick(&messages))
         .await
         .map_err(|_| "the model didn't answer in time".to_string())?
         .map_err(|e| e.to_string())?;
@@ -212,19 +271,8 @@ pub async fn refine(app: AppHandle, candidates: Vec<ModelCandidate>) {
         let mut deadlines = false;
         for (i, candidate) in candidates.iter().enumerate() {
             let answer = answers.get(&(i + 1).to_string());
-            let decision = settle(candidate, answer, minute);
-            let why = answer.and_then(|a| a.verdict.why.clone());
-            if let Err(e) = store.update_notification_decision(
-                &candidate.triaged.account_id,
-                &candidate.triaged.message_key,
-                tier_code(decision.tier),
-                &decision.reason.code(),
-                why.as_deref(),
-                answer.map(|a| a.verdict.confidence),
-            ) {
-                warn!("Failed to store model decision: {e}");
-            }
-            if decision.tier == Tier::Interrupt {
+            let settled = settle_held(&store, candidate, answer, minute);
+            if settled.is_some_and(|decision| decision.tier == Tier::Interrupt) {
                 // The model's "why" is mail-influenced text: it stays in the
                 // app (digest, log), never in a system notification.
                 notify.push(candidate.notify.clone());
@@ -337,6 +385,111 @@ mod tests {
         assert!(!body.contains("123456") && !body.contains("old quoted"));
         assert_eq!(items[0].id, "1");
         assert!(items[1].body.is_none());
+    }
+
+    fn answer(interrupt: bool, confidence: f32) -> TriageAnswer {
+        TriageAnswer {
+            verdict: ModelVerdict {
+                interrupt,
+                label: ModelLabel::NeedsAction,
+                confidence,
+                why: Some("Asks for the budget".into()),
+            },
+            deadline: None,
+        }
+    }
+
+    fn held(store: &Store, c: &ModelCandidate) {
+        store
+            .insert_notification_log(&pebble_store::notify::NewNotificationLog {
+                account_id: &c.triaged.account_id,
+                message_key: &c.triaged.message_key,
+                message_id: &c.triaged.message_id,
+                tier: tier_code(c.triaged.decision.tier),
+                reason: "model_pending",
+                why: None,
+                created_at: 100,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn items_carry_when_the_mail_arrived() {
+        let mut c = candidate(Tier::Digest, false);
+        c.message.date = 1_764_719_400; // some instant; formatted in local time
+        let items = triage_items(&[c.clone()]);
+        assert_eq!(
+            items[0].received,
+            crate::deadlines::local_naive(c.message.date)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn an_unsure_answer_keeps_no_ai_text() {
+        let c = candidate(Tier::Interrupt, true);
+        let unsure = answer(false, 0.3);
+        let decision = settle(&c, Some(&unsure), 600);
+        assert_eq!(decision.reason, Reason::Direct, "the rules decided");
+        assert_eq!(model_explanation(&decision, Some(&unsure)), (None, None));
+
+        let sure = answer(true, 0.9);
+        let decision = settle(&c, Some(&sure), 600);
+        assert_eq!(
+            model_explanation(&decision, Some(&sure)),
+            (Some("Asks for the budget".into()), Some(0.9))
+        );
+
+        let store = Store::open_in_memory().unwrap();
+        held(&store, &c);
+        settle_held(&store, &c, Some(&unsure), 600).unwrap();
+        let row = &store.list_notification_log(10).unwrap()[0];
+        assert_eq!(row.reason, "direct");
+        assert_eq!(row.why, None);
+    }
+
+    #[test]
+    fn a_late_answer_after_the_sweep_neither_overwrites_nor_notifies() {
+        let store = Store::open_in_memory().unwrap();
+        let c = candidate(Tier::Interrupt, true);
+        held(&store, &c);
+        assert_eq!(store.settle_stale_model_pending(1_000).unwrap(), 1);
+        assert!(settle_held(&store, &c, Some(&answer(true, 0.95)), 600).is_none());
+        let row = &store.list_notification_log(10).unwrap()[0];
+        assert_eq!(
+            (row.tier.as_str(), row.reason.as_str()),
+            ("digest", "model_fallback")
+        );
+
+        let fresh = candidate(Tier::Digest, true);
+        let fresh = ModelCandidate {
+            triaged: Triaged {
+                message_key: "k2".into(),
+                ..fresh.triaged
+            },
+            ..fresh
+        };
+        held(&store, &fresh);
+        let decision = settle_held(&store, &fresh, Some(&answer(true, 0.95)), 600).unwrap();
+        assert_eq!(decision.tier, Tier::Interrupt);
+    }
+
+    #[test]
+    fn the_daily_limit_counts_every_message_sent() {
+        let store = Store::open_in_memory().unwrap();
+        let day = 86_400;
+        // A model that only ever answers unsure or garbage still uses up
+        // the day: every batch is counted when sent.
+        for _ in 0..(DAILY_LIMIT / 20) {
+            reserve_model_usage(&store, 20, day).unwrap();
+        }
+        assert_eq!(
+            reserve_model_usage(&store, 1, day).unwrap_err(),
+            "daily limit reached"
+        );
+        assert_eq!(store.model_usage_since(day).unwrap(), DAILY_LIMIT);
+        reserve_model_usage(&store, 20, day + 86_400).expect("a new day");
     }
 
     #[test]

@@ -636,3 +636,168 @@ fn briefing_lists_important_unread_mail_to_open() {
     assert_eq!(briefing["important"][0]["messageId"], important.id.as_str());
     assert_eq!(briefing["important"][0]["subject"], "Board deck");
 }
+
+#[test]
+fn the_briefing_waits_for_a_scan_after_launch_and_after_waking() {
+    let start = NOW;
+    let mut cadence = Cadence::new(start);
+    let first = cadence.next(start);
+    assert_eq!(
+        first,
+        TickPlan {
+            scan: false,
+            briefing_ready: false
+        },
+        "first tick: sync hasn't landed, no briefing yet"
+    );
+    assert!(!cadence.next(start + 60).briefing_ready);
+    let scanned = cadence.next(start + 120);
+    assert!(scanned.scan && scanned.briefing_ready);
+    let next = cadence.next(start + 180);
+    assert!(!next.scan && next.briefing_ready);
+    // Asleep for hours: wait for sync, then a scan, before briefing.
+    let woke = start + 8 * HOUR;
+    assert_eq!(
+        cadence.next(woke),
+        TickPlan {
+            scan: false,
+            briefing_ready: false
+        }
+    );
+    assert!(!cadence.next(woke + 60).briefing_ready);
+    let after = cadence.next(woke + 120);
+    assert!(after.scan && after.briefing_ready);
+    // Scans then repeat at their cadence.
+    let scans: Vec<i64> = (3..=17)
+        .map(|minute| woke + minute * 60)
+        .filter(|at| cadence.next(*at).scan)
+        .collect();
+    assert_eq!(scans, vec![woke + 17 * 60]);
+}
+
+#[test]
+fn an_extended_or_answered_follow_up_is_not_nudged() {
+    let (store, _) = setup();
+    let watch = store
+        .create_thread_watch(
+            &NewThreadWatch {
+                account_id: "acct".into(),
+                thread_id: Some("t9".into()),
+                subject: "Proposal".into(),
+                deadline: Some(NOW - 10),
+                ..Default::default()
+            },
+            NOW - 100,
+        )
+        .unwrap();
+    let stale = store.get_thread_watch(&watch.id).unwrap().unwrap();
+    // "Wait 2 days" lands between the worker's read and its nudge.
+    store
+        .update_thread_watch(&watch.id, None, Some(Some(NOW + 2 * 86_400)), NOW - 5)
+        .unwrap();
+    assert!(!store
+        .claim_thread_watch_nudge(&stale.id, stale.deadline.unwrap(), NOW)
+        .unwrap());
+    assert_eq!(record_overdue_follow_ups(&store, NOW), 0);
+    let after = store.get_thread_watch(&watch.id).unwrap().unwrap();
+    assert_eq!(
+        (after.deadline, after.nudged_at),
+        (Some(NOW + 2 * 86_400), None)
+    );
+    assert!(store.list_agent_events(10, None).unwrap().is_empty());
+}
+
+#[test]
+fn archived_and_stale_waiting_mail_leaves_the_briefing() {
+    let (store, account) = setup();
+    store
+        .insert_folder(&Folder {
+            id: "archive".into(),
+            account_id: "acct".into(),
+            remote_id: "Archive".into(),
+            name: "Archive".into(),
+            folder_type: FolderType::Folder,
+            role: Some(FolderRole::Archive),
+            parent_id: None,
+            color: None,
+            is_system: true,
+            sort_order: 1,
+        })
+        .unwrap();
+    known(&store, "ann@friends.example");
+    known(&store, "bo@friends.example");
+    let archived = put(
+        &store,
+        "ann@friends.example",
+        "Contract?",
+        "Could you sign the contract?",
+        30,
+        "t1",
+    );
+    put(
+        &store,
+        "bo@friends.example",
+        "Dinner on Friday?",
+        "Are you free at 7?",
+        30,
+        "t2",
+    );
+    let found = find_awaiting_replies(&store, &account, &NotifyPrefsRecord::default(), NOW);
+    assert_eq!(record_awaiting_replies(&store, &found, NOW), 2);
+    store
+        .move_message_to_folder(&archived.id, "archive")
+        .unwrap();
+    assert_eq!(
+        build_briefing(&store, NOW)["awaitingReply"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "archived mail isn't waiting"
+    );
+    assert_eq!(settle_answered(&store, NOW), 1);
+    // Weeks later, never answered: past the window, out of the briefing.
+    let later = NOW + 15 * 86_400;
+    assert!(build_briefing(&store, later)["awaitingReply"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(settle_answered(&store, later), 1);
+    assert!(store
+        .open_agent_events("awaiting_reply", None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn pruning_drops_old_finished_follow_ups() {
+    let (store, _) = setup();
+    let watch = store
+        .create_thread_watch(
+            &NewThreadWatch {
+                account_id: "acct".into(),
+                thread_id: Some("t1".into()),
+                subject: "Old".into(),
+                ..Default::default()
+            },
+            NOW - 100 * 86_400,
+        )
+        .unwrap();
+    store
+        .update_thread_watch(&watch.id, Some("cancelled"), None, NOW - 95 * 86_400)
+        .unwrap();
+    let open = store
+        .create_thread_watch(
+            &NewThreadWatch {
+                account_id: "acct".into(),
+                thread_id: Some("t2".into()),
+                subject: "Still open".into(),
+                ..Default::default()
+            },
+            NOW - 100 * 86_400,
+        )
+        .unwrap();
+    prune(&store, NOW);
+    assert!(store.get_thread_watch(&watch.id).unwrap().is_none());
+    assert!(store.get_thread_watch(&open.id).unwrap().is_some());
+}

@@ -168,15 +168,13 @@ fn settle(store: &Store, deadline: &AgentEvent, resolution: &Value, now: i64) ->
         .resolve_agent_event(&deadline.id, resolution, now)
         .is_ok();
     if let Some(message_id) = deadline.message_id.as_deref() {
-        for event in store.list_agent_events(500, None).unwrap_or_default() {
-            if event.kind == "deadline_soon"
-                && event.resolution.is_none()
-                && event.message_id.as_deref() == Some(message_id)
-            {
-                changed |= store
-                    .resolve_agent_event(&event.id, resolution, now)
-                    .is_ok();
-            }
+        for event in store
+            .open_agent_events("deadline_soon", Some(message_id))
+            .unwrap_or_default()
+        {
+            changed |= store
+                .resolve_agent_event(&event.id, resolution, now)
+                .is_ok();
         }
     }
     changed
@@ -187,10 +185,10 @@ fn settle(store: &Store, deadline: &AgentEvent, resolution: &Value, now: i64) ->
 pub fn tick(store: &Store, now: i64) -> bool {
     let accounts = store.list_accounts().unwrap_or_default();
     let mut changed = false;
-    for event in store.list_agent_events(500, None).unwrap_or_default() {
-        if event.kind != "deadline" || event.resolution.is_some() {
-            continue;
-        }
+    for event in store
+        .open_agent_events("deadline", None)
+        .unwrap_or_default()
+    {
         let Some(due) = due_of(&event) else {
             continue;
         };
@@ -247,10 +245,9 @@ pub fn tick(store: &Store, now: i64) -> bool {
 /// soonest first, for the briefing and the side column.
 pub fn upcoming(store: &Store, now: i64, ahead: i64, limit: usize) -> Vec<Value> {
     let mut items: Vec<(i64, Value)> = store
-        .list_agent_events(500, None)
+        .open_agent_events("deadline", None)
         .unwrap_or_default()
         .into_iter()
-        .filter(|event| event.kind == "deadline" && event.resolution.is_none())
         .filter_map(|event| {
             let due = due_of(&event)?;
             (due >= now - 12 * HOUR && due <= now + ahead).then(|| {

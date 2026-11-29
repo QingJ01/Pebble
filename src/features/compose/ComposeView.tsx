@@ -537,6 +537,8 @@ function ComposeViewInner({ accounts, accountsLoaded }: { accounts: Account[]; a
         participants: [...finalTo, ...finalCc],
         // Counted from when the mail actually goes out.
         deadline: deadlineInDays(followUpDays, scheduleAt !== undefined ? scheduleAt * 1000 : Date.now()),
+        // Replies count from then too, not from when it was queued.
+        startsAt: scheduleAt ?? null,
         anchor,
       }).catch((error) => console.warn("Failed to follow up on the sent message", error));
     };
@@ -763,7 +765,7 @@ function ComposeViewInner({ accounts, accountsLoaded }: { accounts: Account[]; a
           )}
           <IconButton
             size="md"
-            label={t("agent.composeFollowUp", "Remind me if there's no reply in {{n}} days", { n: followUpDays })}
+            label={t("agent.composeFollowUp", { count: followUpDays, defaultValue: "Remind me if there's no reply in {{count}} days" })}
             icon={<BellPlus size={16} />}
             pressed={followUp}
             onClick={() => setFollowUp((value) => !value)}

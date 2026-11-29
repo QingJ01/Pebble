@@ -5,6 +5,7 @@
 //! cargo run -p pebble-notify-eval                  # the shipped rules
 //! cargo run -p pebble-notify-eval -- --model       # rules + your model
 //! cargo run -p pebble-notify-eval -- --model --out eval-report.md
+//! cargo run -p pebble-notify-eval -- --model --thinking   # thinking left on
 //! ```
 //!
 //! With `--model`, the model comes from the environment (never printed):
@@ -12,7 +13,8 @@
 //! `PEBBLE_EVAL_MODEL` and `PEBBLE_EVAL_API_KEY` (optional for local
 //! servers). Prompts, parsing and the final decision are the app's own
 //! (`pebble_notify::triage_model`, `apply_model_verdict`), so the numbers
-//! describe what ships.
+//! describe what ships. Requests turn the model's thinking off
+//! (`reasoning_effort: "none"`), as the app does for triage.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -25,8 +27,8 @@ use pebble_notify::eval::{
     DeadlineOutcome, DeadlineScore, NotifyCase, TriageScore, EVAL_MINUTE,
 };
 use pebble_notify::triage_model::{
-    parse_response, prepare_body, redact_codes, system_prompt, usable_model_deadline, user_prompt,
-    TriageAnswer, TriageItem, MAX_BATCH, MIN_CONFIDENCE,
+    parse_response, prepare_body, received_label, redact_codes, system_prompt,
+    usable_model_deadline, user_prompt, TriageAnswer, TriageItem, MAX_BATCH, MIN_CONFIDENCE,
 };
 use pebble_notify::{apply_model_verdict, is_automated, Decision, Reason, Tier};
 use serde_json::{json, Value};
@@ -40,6 +42,10 @@ struct Options {
     batch: usize,
     timeout: Duration,
     bulk: bool,
+    /// Extra request fields, e.g. `{"top_p":0.9}`.
+    body: Option<Value>,
+    /// Leave the model's thinking on (the app turns it off for triage).
+    thinking: bool,
 }
 
 fn options() -> Options {
@@ -49,6 +55,8 @@ fn options() -> Options {
         batch: 10,
         timeout: Duration::from_secs(60),
         bulk: false,
+        body: None,
+        thinking: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -67,9 +75,17 @@ fn options() -> Options {
                     Duration::from_secs(args.next().and_then(|v| v.parse().ok()).unwrap_or(60))
             }
             "--bulk" => options.bulk = true,
+            "--thinking" => options.thinking = true,
+            "--body" => match args.next().map(|v| serde_json::from_str::<Value>(&v)) {
+                Some(Ok(Value::Object(map))) => options.body = Some(Value::Object(map)),
+                _ => {
+                    eprintln!("--body takes a JSON object");
+                    std::process::exit(2);
+                }
+            },
             "-h" | "--help" => {
                 println!(
-                    "pebble-notify-eval [--model] [--out FILE] [--batch N] [--timeout SECS] [--bulk]\n\
+                    "pebble-notify-eval [--model] [--out FILE] [--batch N] [--timeout SECS] [--bulk] [--thinking] [--body JSON]\n\
                      --model uses PEBBLE_EVAL_ENDPOINT, PEBBLE_EVAL_MODEL, PEBBLE_EVAL_API_KEY"
                 );
                 std::process::exit(0);
@@ -90,10 +106,12 @@ struct Model {
     url: String,
     name: String,
     api_key: String,
+    extra: Option<Value>,
+    thinking: bool,
 }
 
 impl Model {
-    fn from_env(timeout: Duration) -> Result<Self, String> {
+    fn from_env(timeout: Duration, extra: Option<Value>, thinking: bool) -> Result<Self, String> {
         let endpoint =
             std::env::var("PEBBLE_EVAL_ENDPOINT").map_err(|_| "PEBBLE_EVAL_ENDPOINT is not set")?;
         let name =
@@ -117,6 +135,8 @@ impl Model {
             url,
             name,
             api_key,
+            extra,
+            thinking,
         })
     }
 
@@ -127,7 +147,7 @@ impl Model {
         now_local: &str,
         items: &[TriageItem],
     ) -> (Result<String, String>, Duration) {
-        let body = json!({
+        let mut body = json!({
             "model": self.name,
             "messages": [
                 {"role": "system", "content": system_prompt(now_local)},
@@ -135,35 +155,74 @@ impl Model {
             ],
             "temperature": 0.2,
         });
+        if let Some(Value::Object(extra)) = &self.extra {
+            for (key, value) in extra {
+                body[key] = value.clone();
+            }
+        }
+        // As the app's quick answers: thinking off, unless asked to measure
+        // it; a server that rejects the field gets the request without it.
+        if self.thinking {
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("reasoning_effort");
+            }
+        } else if body.get("reasoning_effort").is_none() {
+            body["reasoning_effort"] = "none".into();
+        }
         let started = Instant::now();
-        let mut request = self.client.post(&self.url).json(&body);
+        let mut result = self.post(&body).await;
+        if matches!(&result, Err((Some(400 | 422), text)) if text.to_lowercase().contains("reasoning"))
+        {
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("reasoning_effort");
+            }
+            result = self.post(&body).await;
+        }
+        let result = result.map_err(|(status, text)| match status {
+            Some(status) => format!("HTTP {status}: {text}"),
+            None => text,
+        });
+        (result, started.elapsed())
+    }
+}
+
+impl Model {
+    /// One request; the reply text, or the status and the start of the body.
+    async fn post(&self, body: &Value) -> Result<String, (Option<u16>, String)> {
+        let mut request = self.client.post(&self.url).json(body);
         if !self.api_key.is_empty() {
             request = request.bearer_auth(&self.api_key);
         }
-        let result = async {
-            let response = request.send().await.map_err(|e| e.to_string())?;
-            let status = response.status();
-            let text = response.text().await.map_err(|e| e.to_string())?;
-            if !status.is_success() {
-                return Err(format!(
-                    "HTTP {status}: {}",
-                    text.chars().take(200).collect::<String>()
-                ));
-            }
-            let value: Value = serde_json::from_str(&text).map_err(|e| {
+        // Without the URL: it can carry an account id or a key.
+        let response = request
+            .send()
+            .await
+            .map_err(|e| (None, e.without_url().to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|e| (None, e.without_url().to_string()))?;
+        if !status.is_success() {
+            return Err((
+                Some(status.as_u16()),
+                text.chars().take(200).collect::<String>(),
+            ));
+        }
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            (
+                None,
                 format!(
                     "not a JSON reply ({e}): {}",
                     text.chars().take(120).collect::<String>()
-                )
-            })?;
-            Ok(value
-                .pointer("/choices/0/message/content")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string())
-        }
-        .await;
-        (result, started.elapsed())
+                ),
+            )
+        })?;
+        Ok(value
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 }
 
@@ -231,7 +290,7 @@ async fn run_batches(
 
 // ----------------------------------------------------------------- triage
 
-fn item_for(case: &NotifyCase) -> TriageItem {
+fn item_for(case: &NotifyCase, received: NaiveDateTime) -> TriageItem {
     let facts = case.facts();
     TriageItem {
         id: String::new(),
@@ -242,6 +301,7 @@ fn item_for(case: &NotifyCase) -> TriageItem {
         known_contact: case.facts.favorite || facts.sender_known,
         times_user_wrote: case.facts.times_user_wrote,
         automated: is_automated(&facts),
+        received: received_label(received),
         body: Some(prepare_body(&case.mail.body)),
     }
 }
@@ -340,7 +400,7 @@ async fn main() {
     let now_local = received.format("%Y-%m-%d %H:%M (%A)").to_string();
 
     let model = if opts.model {
-        match Model::from_env(opts.timeout) {
+        match Model::from_env(opts.timeout, opts.body.clone(), opts.thinking) {
             Ok(model) => Some(model),
             Err(e) => {
                 eprintln!("{e}");
@@ -360,7 +420,20 @@ async fn main() {
         deadline_set.cases.len(),
         awaiting.len(),
         match &model {
-            Some(m) => format!(" Model: `{}`, batches of {}.", m.name, opts.batch),
+            Some(m) => format!(
+                " Model: `{}`, batches of {}, {}{}.",
+                m.name,
+                opts.batch,
+                if m.thinking {
+                    "thinking on"
+                } else {
+                    "thinking off (as the app)"
+                },
+                m.extra
+                    .as_ref()
+                    .map(|e| format!(", extra request fields `{e}`"))
+                    .unwrap_or_default()
+            ),
             None => String::new(),
         }
     );
@@ -382,7 +455,10 @@ async fn main() {
     let mut model_answered = false;
     if let Some(model) = &model {
         eprintln!("Triage: {} candidates for the model", candidates.len());
-        let items: Vec<TriageItem> = candidates.iter().map(|&i| item_for(&cases[i])).collect();
+        let items: Vec<TriageItem> = candidates
+            .iter()
+            .map(|&i| item_for(&cases[i], received))
+            .collect();
         let run = run_batches(model, &now_local, items, opts.batch).await;
         latencies.extend(run.batches.iter().copied());
         model_errors.extend(run.errors.iter().map(|e| format!("triage {e}")));
@@ -523,7 +599,11 @@ async fn main() {
     let mut model_due: Option<Vec<Option<NaiveDateTime>>> = None;
     if let Some(model) = &model {
         eprintln!("Deadlines: {} cases", deadline_set.cases.len());
-        let items: Vec<TriageItem> = deadline_set.cases.iter().map(deadline_item).collect();
+        let items: Vec<TriageItem> = deadline_set
+            .cases
+            .iter()
+            .map(|case| deadline_item(case, received))
+            .collect();
         let run = run_batches(model, &now_local, items, opts.batch).await;
         latencies.extend(run.batches.iter().copied());
         model_errors.extend(run.errors.iter().map(|e| format!("deadlines {e}")));
@@ -684,7 +764,7 @@ async fn main() {
     }
 }
 
-fn deadline_item(case: &DeadlineCase) -> TriageItem {
+fn deadline_item(case: &DeadlineCase, received: NaiveDateTime) -> TriageItem {
     TriageItem {
         id: String::new(),
         from: "colleague@work.example".into(),
@@ -694,6 +774,7 @@ fn deadline_item(case: &DeadlineCase) -> TriageItem {
         known_contact: true,
         times_user_wrote: 3,
         automated: false,
+        received: received_label(received),
         body: Some(prepare_body(&case.body)),
     }
 }
