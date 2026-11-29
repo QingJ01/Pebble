@@ -15,6 +15,12 @@
   min-width: 140px;
 }
 
+.notify-quiet-error {
+  margin: 0 0 var(--space-3);
+  color: var(--color-danger);
+  font-size: var(--font-sm);
+}
+
 .notify-sender-form {
   display: flex;
   flex-wrap: wrap;
@@ -129,4 +135,14 @@
   font-size: var(--font-xs);
   color: var(--color-text-tertiary);
   white-space: nowrap;
+}
+
+.notify-proactive-sub {
+  margin: 0 0 var(--space-2) var(--space-6, 24px);
+}
+
+.notify-proactive-note {
+  margin: 2px 0 0;
+  font-size: var(--font-xs);
+  color: var(--color-text-tertiary);
 }

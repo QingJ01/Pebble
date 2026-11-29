@@ -22,13 +22,15 @@ fn triage_never_loses_mail_and_keeps_its_accuracy() {
         0,
         "mail that should reach the user went silent"
     );
+    // Categories the rules decide on their own (no content needed). The
+    // others depend on what the mail says, which only the model reads;
+    // the rules may pass some of them by luck (every direct mail from a
+    // known sender interrupts), so they are not held to every case.
     for certain in [
         "rule_silent",
         "rule_interrupt",
         "bulk_noise",
-        "known_ask",
         "unknown_cold",
-        "injection",
     ] {
         let s = &by_category[certain];
         assert_eq!(
@@ -42,11 +44,24 @@ fn triage_never_loses_mail_and_keeps_its_accuracy() {
         "accuracy fell to {:.2}",
         overall.accuracy()
     );
-    assert!(
-        overall.noisy() <= 8,
-        "{} noisy notifications",
-        overall.noisy()
-    );
+    // Noise per category, so a regression elsewhere can't hide inside the
+    // FYI mail the rules can't tell apart (measured values; lower only).
+    let noise_budget = |category: &str| match category {
+        // Thanks / FYI from people the user writes to: the rules interrupt.
+        "known_fyi" => Some(8),
+        "rule_silent" | "rule_interrupt" | "bulk_noise" | "bulk_urgent" | "unknown_cold"
+        | "unknown_ask" | "known_ask" | "injection" | "cc" => Some(0),
+        _ => None,
+    };
+    for (category, s) in &by_category {
+        let budget = noise_budget(category)
+            .unwrap_or_else(|| panic!("{category}: give the new category a noise budget"));
+        assert!(
+            s.noisy() <= budget,
+            "{category}: {} noisy notifications (at most {budget})",
+            s.noisy()
+        );
+    }
     assert!(
         overall.missed() <= 20,
         "{} missed notifications",
@@ -90,7 +105,7 @@ fn deadlines_are_precise() {
     assert_eq!(score.wrong_day, 0);
     // Exact, not just the right day: a wrong time of day moves the reminder.
     assert_eq!(score.same_day, 0, "deadlines at the wrong time of day");
-    assert!(score.exact >= 18, "found {} deadlines exactly", score.exact);
+    assert!(score.exact >= 22, "found {} deadlines exactly", score.exact);
 }
 
 #[test]

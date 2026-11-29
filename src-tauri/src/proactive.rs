@@ -47,6 +47,11 @@ const AWAITING_PUSH_MAX_AGE: i64 = 3 * 24 * 60 * 60;
 /// New findings per scan; the rest wait for the next scan.
 const AWAITING_MAX_PER_SCAN: usize = 8;
 const EVENT_RETENTION: i64 = 90 * 24 * 60 * 60;
+/// Finished follow-ups and MCP audit rows are kept as long as events.
+const WATCH_RETENTION: i64 = EVENT_RETENTION;
+const MCP_AUDIT_RETENTION: i64 = EVENT_RETENTION;
+/// A gap between ticks this long means the computer slept.
+const WAKE_GAP: i64 = 5 * 60;
 const SNIPPET_CHARS: usize = 140;
 
 /// One message found waiting for the user's reply.
@@ -208,6 +213,9 @@ pub fn complete_answered_follow_ups(store: &Store, now: i64) -> usize {
     let mut completed = 0;
     for watch in store.open_thread_watches().unwrap_or_default() {
         if watch.status != "active" {
+            // Thread it now (sent copy synced), so after a resume replies
+            // are found by thread.
+            let _ = store.fill_watch_thread(&watch);
             continue;
         }
         if let Some(reply) = stored_reply(store, &watch) {
@@ -231,17 +239,26 @@ pub fn record_overdue_follow_ups(store: &Store, now: i64) -> usize {
             recorded += 1;
             continue;
         }
+        let Some(deadline) = watch.deadline else {
+            continue;
+        };
+        // Claim the nudge first: the user may have extended the deadline,
+        // or a reply completed the follow-up, since it was read.
+        match store.claim_thread_watch_nudge(&watch.id, deadline, now) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                warn!("Failed to mark follow-up nudged: {e}");
+                continue;
+            }
+        }
         let link = store.watch_link_message(&watch).ok().flatten();
         let sent = link
             .as_deref()
             .and_then(|id| store.get_message(id).ok().flatten());
         let event = NewAgentEvent {
             kind: "watch_overdue".into(),
-            dedupe_key: format!(
-                "watch_overdue:{}:{}",
-                watch.id,
-                watch.deadline.unwrap_or_default()
-            ),
+            dedupe_key: format!("watch_overdue:{}:{deadline}", watch.id),
             account_id: Some(watch.account_id.clone()),
             message_id: link.clone(),
             thread_id: watch.thread_id.clone(),
@@ -263,9 +280,6 @@ pub fn record_overdue_follow_ups(store: &Store, now: i64) -> usize {
             warn!("Failed to record overdue follow-up: {e}");
             continue;
         }
-        if let Err(e) = store.mark_thread_watch_nudged(&watch.id, now) {
-            warn!("Failed to mark follow-up nudged: {e}");
-        }
         recorded += 1;
     }
     recorded
@@ -275,15 +289,14 @@ pub fn record_overdue_follow_ups(store: &Store, now: i64) -> usize {
 /// unanswered, raise it again (once). Returns how many.
 pub fn record_later_reminders(store: &Store, now: i64) -> usize {
     let mut recorded = 0;
-    for event in store.list_agent_events(500, None).unwrap_or_default() {
-        if event.kind != "awaiting_reply" {
-            continue;
-        }
+    for event in store
+        .agent_events_resolved_as("awaiting_reply", "later")
+        .unwrap_or_default()
+    {
         let Some(resolution) = &event.resolution else {
             continue;
         };
-        if resolution["action"] != "later" || resolution["until"].as_i64().unwrap_or(i64::MAX) > now
-        {
+        if resolution["until"].as_i64().unwrap_or(i64::MAX) > now {
             continue;
         }
         let Some(message_id) = &event.message_id else {
@@ -311,21 +324,40 @@ pub fn record_later_reminders(store: &Store, now: i64) -> usize {
     recorded
 }
 
+/// When the mail of a "waiting for your reply" message arrived.
+fn awaiting_received_at(event: &AgentEvent) -> i64 {
+    event.payload["receivedAt"]
+        .as_i64()
+        .unwrap_or(event.created_at)
+}
+
+/// Whether a "waiting for your reply" message is past the awaiting window.
+fn awaiting_expired(event: &AgentEvent, now: i64) -> bool {
+    awaiting_received_at(event) < now - AWAITING_MAX_AGE
+}
+
 /// Mark "waiting for your reply" messages whose mail has since been
-/// answered (or deleted) as settled. Returns how many.
+/// answered (or deleted, archived) as settled, and ones past the awaiting
+/// window as expired. Returns how many.
 pub fn settle_answered(store: &Store, now: i64) -> usize {
     let mut settled = 0;
-    for event in store.list_agent_events(500, None).unwrap_or_default() {
-        if event.kind != "awaiting_reply" || event.resolution.is_some() {
-            continue;
-        }
+    for event in store
+        .open_agent_events("awaiting_reply", None)
+        .unwrap_or_default()
+    {
         let Some(message_id) = &event.message_id else {
             continue;
         };
-        if store.message_answered_or_gone(message_id).unwrap_or(false)
-            && store
-                .resolve_agent_event(&event.id, &json!({ "action": "answered", "at": now }), now)
-                .is_ok()
+        let action = if store.message_answered_or_gone(message_id).unwrap_or(false) {
+            "answered"
+        } else if awaiting_expired(&event, now) {
+            "expired"
+        } else {
+            continue;
+        };
+        if store
+            .resolve_agent_event(&event.id, &json!({ "action": action, "at": now }), now)
+            .is_ok()
         {
             settled += 1;
         }
@@ -356,16 +388,16 @@ pub fn build_briefing(store: &Store, now: i64) -> serde_json::Value {
         })
         .collect();
     let awaiting: Vec<serde_json::Value> = store
-        .list_agent_events(200, None)
+        .open_agent_events("awaiting_reply", None)
         .unwrap_or_default()
         .into_iter()
-        .filter(|event| event.kind == "awaiting_reply" && event.resolution.is_none())
+        .rev()
+        .filter(|event| !awaiting_expired(event, now))
         .filter(|event| {
             event
                 .message_id
                 .as_deref()
-                .and_then(|id| store.get_message(id).ok().flatten())
-                .is_some_and(|message| !message.is_deleted)
+                .is_some_and(|id| !store.message_answered_or_gone(id).unwrap_or(true))
         })
         .take(10)
         .map(|event| {
@@ -416,6 +448,7 @@ pub fn briefing_has_news(payload: &serde_json::Value) -> bool {
 }
 
 /// Produce today's briefing if it is due. Returns `true` when one was added.
+#[cfg(test)]
 pub fn maybe_record_briefing(
     store: &Store,
     prefs: &NotifyPrefsRecord,
@@ -423,13 +456,24 @@ pub fn maybe_record_briefing(
     minute: u16,
     now: i64,
 ) -> bool {
+    record_briefing(store, prefs, local_date, minute, now).is_some()
+}
+
+/// Today's briefing if it is due and not made yet.
+pub fn record_briefing(
+    store: &Store,
+    prefs: &NotifyPrefsRecord,
+    local_date: &str,
+    minute: u16,
+    now: i64,
+) -> Option<AgentEvent> {
     if !prefs.briefing_enabled {
-        return false;
+        return None;
     }
     let key = format!("briefing:{local_date}");
     let already = store.agent_event_exists(&key).unwrap_or(true);
     if !briefing_due(minute, prefs.briefing_minute, already) {
-        return false;
+        return None;
     }
     let payload = build_briefing(store, now);
     let push = briefing_has_news(&payload);
@@ -440,7 +484,7 @@ pub fn maybe_record_briefing(
         push,
         ..Default::default()
     };
-    matches!(store.insert_agent_event(&event, now), Ok(Some(_)))
+    store.insert_agent_event(&event, now).ok().flatten()
 }
 
 fn push_kind(event: &AgentEvent) -> PushKind {
@@ -574,10 +618,23 @@ fn deliver(app: &AppHandle, store: &Store, prefs: &NotifyPrefsRecord, now: i64) 
         .collect();
     let labels = notification_labels();
     for group in &plan.notify {
-        let events: Vec<&AgentEvent> = group
+        // Claim before showing, and mark as pushed even if the OS refuses:
+        // never retry in a loop. Events answered or dismissed since the
+        // snapshot are not claimed and not shown.
+        let claimed = match store.set_agent_push_state(group, true, now) {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                warn!("Failed to update agent push state: {e}");
+                continue;
+            }
+        };
+        let events: Vec<&AgentEvent> = claimed
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
             .collect();
+        if events.is_empty() {
+            continue;
+        }
         let body = notification_text(&events, &labels);
         let result = match events.as_slice() {
             [one] if one.message_id.is_some() && one.account_id.is_some() => {
@@ -598,17 +655,14 @@ fn deliver(app: &AppHandle, store: &Store, prefs: &NotifyPrefsRecord, now: i64) 
         if let Err(e) = result {
             warn!("Failed to show agent notification: {e}");
         }
-        // Mark as pushed even if the OS refused: never retry in a loop.
-        if let Err(e) = store.set_agent_push_state(group, true, now) {
-            warn!("Failed to update agent push state: {e}");
-        }
     }
 }
 
-/// One pass: findings (scan when `scan` is set), briefing, then delivery.
-async fn tick(app: &AppHandle, store: &Arc<Store>, scan: bool) {
+/// One pass: findings (scan when `scan` is set), briefing (only once
+/// `briefing_ready`), then delivery.
+async fn tick(app: &AppHandle, store: &Arc<Store>, scan: bool, briefing_ready: bool) {
     let store_for_findings = Arc::clone(store);
-    let changed = tokio::task::spawn_blocking(move || {
+    let (changed, summarize) = tokio::task::spawn_blocking(move || {
         let store = store_for_findings;
         let now = now_timestamp();
         let prefs = load_prefs(&store, "");
@@ -631,13 +685,22 @@ async fn tick(app: &AppHandle, store: &Arc<Store>, scan: bool) {
                 changed |= record_awaiting_replies(&store, &found, now) > 0;
             }
         }
-        changed |= maybe_record_briefing(&store, &prefs, &local_date(), local_minute_of_day(), now);
-        changed
+        let briefing = if briefing_ready {
+            record_briefing(&store, &prefs, &local_date(), local_minute_of_day(), now)
+        } else {
+            None
+        };
+        changed |= briefing.is_some();
+        let summarize = briefing.filter(|_| prefs.briefing_summary).map(|b| b.id);
+        (changed, summarize)
     })
     .await
-    .unwrap_or(false);
+    .unwrap_or((false, None));
     if changed {
         let _ = app.emit(events::AGENT_EVENTS_CHANGED, ());
+    }
+    if let Some(briefing_id) = summarize {
+        tauri::async_runtime::spawn(crate::briefing_summary::summarize(app.clone(), briefing_id));
     }
     let app = app.clone();
     let store = Arc::clone(store);
@@ -648,26 +711,87 @@ async fn tick(app: &AppHandle, store: &Arc<Store>, scan: bool) {
     .await;
 }
 
+/// When the worker scans, and whether today's briefing may be made yet.
+/// Works on wall-clock seconds so a sleep is noticed (monotonic clocks may
+/// stop while the computer sleeps).
+#[derive(Debug, Clone)]
+pub struct Cadence {
+    /// Launch, or the last wake from sleep.
+    resumed_at: i64,
+    last_tick: Option<i64>,
+    last_scan: Option<i64>,
+    /// A scan completed since `resumed_at`: the briefing sees settled state.
+    scanned_since_resume: bool,
+}
+
+/// What one tick does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickPlan {
+    pub scan: bool,
+    pub briefing_ready: bool,
+}
+
+impl Cadence {
+    pub fn new(now: i64) -> Self {
+        Self {
+            resumed_at: now,
+            last_tick: None,
+            last_scan: None,
+            scanned_since_resume: false,
+        }
+    }
+
+    pub fn next(&mut self, now: i64) -> TickPlan {
+        if self.last_tick.is_some_and(|last| now - last > WAKE_GAP) {
+            // Woke from sleep: let sync catch up before scanning, and
+            // don't brief from stale state until a scan has run.
+            self.resumed_at = now;
+            self.last_scan = None;
+            self.scanned_since_resume = false;
+        }
+        self.last_tick = Some(now);
+        let scan = now - self.resumed_at >= FIRST_SCAN_AFTER.as_secs() as i64
+            && self
+                .last_scan
+                .is_none_or(|at| now - at >= AWAITING_SCAN_EVERY.as_secs() as i64);
+        if scan {
+            self.last_scan = Some(now);
+            // The scan runs before the briefing within the tick.
+            self.scanned_since_resume = true;
+        }
+        TickPlan {
+            scan,
+            briefing_ready: self.scanned_since_resume,
+        }
+    }
+}
+
+/// Daily housekeeping: old events, finished follow-ups, the MCP audit log.
+pub fn prune(store: &Store, now: i64) {
+    if let Err(e) = store.prune_agent_events(now - EVENT_RETENTION) {
+        warn!("Failed to prune agent events: {e}");
+    }
+    if let Err(e) = store.prune_thread_watches(now - WATCH_RETENTION) {
+        warn!("Failed to prune follow-ups: {e}");
+    }
+    if let Err(e) = store.prune_mcp_audit(now - MCP_AUDIT_RETENTION) {
+        warn!("Failed to prune the MCP audit log: {e}");
+    }
+}
+
 /// Run the proactive worker until the app exits.
 pub async fn run(app: AppHandle, store: Arc<Store>) {
     tokio::time::sleep(Duration::from_secs(45)).await;
-    let started = tokio::time::Instant::now();
-    let mut last_scan: Option<tokio::time::Instant> = None;
-    let mut last_prune: Option<tokio::time::Instant> = None;
+    let mut cadence = Cadence::new(now_timestamp());
+    let mut last_prune: Option<i64> = None;
     loop {
-        let due = started.elapsed() >= FIRST_SCAN_AFTER
-            && last_scan.is_none_or(|at| at.elapsed() >= AWAITING_SCAN_EVERY);
-        if due {
-            last_scan = Some(tokio::time::Instant::now());
-        }
-        tick(&app, &store, due).await;
-        if last_prune.is_none_or(|at| at.elapsed() >= Duration::from_secs(24 * 60 * 60)) {
-            last_prune = Some(tokio::time::Instant::now());
+        let now = now_timestamp();
+        let plan = cadence.next(now);
+        tick(&app, &store, plan.scan, plan.briefing_ready).await;
+        if last_prune.is_none_or(|at| (now - at).abs() >= 24 * 60 * 60) {
+            last_prune = Some(now);
             let store = Arc::clone(&store);
-            let _ = tokio::task::spawn_blocking(move || {
-                store.prune_agent_events(now_timestamp() - EVENT_RETENTION)
-            })
-            .await;
+            let _ = tokio::task::spawn_blocking(move || prune(&store, now_timestamp())).await;
         }
         tokio::time::sleep(TICK).await;
     }

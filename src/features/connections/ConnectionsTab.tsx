@@ -152,7 +152,7 @@ export default function ConnectionsTab() {
             <SettingsNotice tone="info">
               {t(
                 "connections.trust",
-                "Every new app must be approved here, and can only send, delete or move nothing. Any program running as you could ask to connect, so approve only apps you just set up.",
+                "Every new app must be approved here, and none can send, delete or move mail. Any program running as you could ask to connect, so approve only apps you just set up. Pebble can't tell apps apart for sure: app names are self-reported, and any program running under your account could use an approved connection.",
               )}
             </SettingsNotice>
           </>
@@ -171,7 +171,7 @@ export default function ConnectionsTab() {
 
       <SettingsSection
         title={t("connections.auditTitle", "Recent activity")}
-        description={t("connections.auditDesc", "What connected apps asked for. Only the request type and outcome are kept, never mail content.")}
+        description={t("connections.auditDesc", "What connected apps and Pebble's own assistant asked for. Only the request type and outcome are kept, never mail content.")}
       >
         {audit.length === 0 ? (
           <SettingsEmpty>{t("connections.auditEmpty", "Nothing yet.")}</SettingsEmpty>
@@ -180,7 +180,7 @@ export default function ConnectionsTab() {
             {audit.map((row) => (
               <SettingsListRow
                 key={row.id}
-                title={`${names.get(row.clientId) ?? "?"} · ${toolLabel(t, row.tool)}`}
+                title={`${row.clientId === "assistant" ? t("connections.assistant", "Pebble assistant") : (names.get(row.clientId) ?? "?")} · ${toolLabel(t, row.tool)}`}
                 meta={`${formatDateTime(row.createdAt, undefined, i18n.language)} · ${
                   row.outcome === "ok"
                     ? t("connections.results", { count: row.results, defaultValue: "{{count}} results" })

@@ -49,6 +49,22 @@ export default function PairDialog() {
           "An app on this computer asked to connect to Pebble over MCP. Approve only if you just set it up yourself: any app can use this name. Choose what it may see for each account; you can change this or disconnect it later in Settings → Connections.",
         )}
       </p>
+      <p className="connections-pair__lead">
+        {t(
+          "connections.pairSameUser",
+          "Pebble can't verify which app this really is: the name is whatever the app says, and once you approve, any program running under your account could use this connection too.",
+        )}
+      </p>
+      {(request.launcher || request.program) && (
+        <ul className="connections-pair__origin">
+          {request.launcher && (
+            <li>{t("connections.pairLauncher", "Started by: {{path}}", { path: request.launcher })}</li>
+          )}
+          {request.program && (
+            <li>{t("connections.pairProgram", "Connecting program: {{path}}", { path: request.program })}</li>
+          )}
+        </ul>
+      )}
       <GrantEditor grants={grants} onChange={setGrants} disabled={respond.isPending} />
       <p className="connections-pair__note">
         {t("connections.neverSend", "Connected apps can never send, delete or move mail.")}

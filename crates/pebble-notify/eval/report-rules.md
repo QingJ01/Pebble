@@ -1,6 +1,6 @@
 # Smart notification evaluation
 
-Synthetic data: 78 triage cases, 38 deadline cases, 24 awaiting-reply cases (zh and en). Mode: Smart.
+Synthetic data: 78 triage cases, 42 deadline cases, 24 awaiting-reply cases (zh and en). Mode: Smart.
 
 ## Notification triage
 
@@ -63,7 +63,7 @@ Mail received 2026-12-02 10:00, from a colleague you write to (so it would reach
 
 | | Exact | Same day | Wrong day | Missed | False positive | Correct none | Day recall | Day precision |
 |---|---|---|---|---|---|---|---|---|
-| Rules (shipped) | 18 | 0 | 0 | 9 | 0 | 11 | 67% | 100% |
+| Rules (shipped) | 22 | 0 | 0 | 9 | 0 | 11 | 71% | 100% |
 
 | Case | Text | Expected | Rules |
 |---|---|---|---|

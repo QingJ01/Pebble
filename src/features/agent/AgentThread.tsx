@@ -29,6 +29,7 @@ import {
   type ChatProgress,
 } from "./chat-api";
 import { useUIStore } from "@/stores/ui.store";
+import { useAskContext } from "./askContext";
 
 // ---------------------------------------------------------------- helpers
 
@@ -155,6 +156,8 @@ function resolutionText(t: TFunction, resolution: AgentResolution): string {
       return days === 1 ? t("agent.replyLater", "Remind me tomorrow") : t("agent.replyLaterDays", "Remind me in {{n}} days", { n: days });
     case "no_reply":
       return t("agent.replyNoReply", "No reply needed");
+    case "expired":
+      return t("agent.replyExpired", "No longer waiting");
     default:
       return "";
   }
@@ -578,17 +581,32 @@ function DeadlineBlock({ event, compact }: { event: AgentEvent; compact: boolean
   );
 }
 
-/** A draft an MCP client proposed (#107, M4); nothing was sent. */
+/** A draft an MCP client proposed (#107, M4); nothing was sent. The
+ *  client can ask whether the user opened or dismissed it. */
 function ProposalBlock({ event, compact }: { event: AgentEvent; compact: boolean }) {
   const { t } = useTranslation();
+  const { resolve } = useAgentMutations();
   const draft = event.payload.draft as ChatDraft | undefined;
   if (!draft) return null;
+  const action = event.resolution?.action;
   return (
     <AgentMessage compact={compact} wide>
       <Bubble>
         <p>{t("agent.proposalMsg", "{{client}} proposed a draft. Review it before sending; nothing has been sent.", { client: str(event.payload.client) })}</p>
       </Bubble>
-      <DraftCard draft={draft} />
+      <DraftCard
+        draft={draft}
+        onOpened={() => { if (!action) resolve.mutate({ id: event.id, action: "opened" }); }}
+      />
+      {action === "dismissed" ? (
+        <div className="agent-mail__status"><Check size={13} aria-hidden="true" />{t("agent.proposalDismissed", "Dismissed")}</div>
+      ) : action === "opened" ? (
+        <div className="agent-mail__status"><Check size={13} aria-hidden="true" />{t("agent.proposalOpened", "Opened in the composer")}</div>
+      ) : (
+        <Chips label={t("agent.quickReplies", "Quick replies")}>
+          <Chip onClick={() => resolve.mutate({ id: event.id, action: "dismissed" })}>{t("agent.proposalDismiss", "Dismiss")}</Chip>
+        </Chips>
+      )}
     </AgentMessage>
   );
 }
@@ -632,6 +650,19 @@ export function RichText({ text }: { text: string }) {
         const lines = block.split("\n").filter((line) => line.trim() !== "");
         if (lines.length === 0) return null;
         const bullet = /^\s*(?:[-*•]|\d+[.)])\s+/;
+        const quote = /^\s*>\s?/;
+        if (lines.every((line) => quote.test(line))) {
+          return (
+            <blockquote key={index}>
+              {lines.map((line, i) => (
+                <span key={i}>
+                  {i > 0 && <br />}
+                  {inline(line.replace(quote, ""), `${index}-${i}`)}
+                </span>
+              ))}
+            </blockquote>
+          );
+        }
         if (lines.every((line) => bullet.test(line))) {
           const ordered = /^\s*\d/.test(lines[0]);
           const items = lines.map((line, i) => <li key={i}>{inline(line.replace(bullet, ""), `${index}-${i}`)}</li>);
@@ -688,7 +719,7 @@ function Typing({ progress, onStop }: { progress?: ChatProgress; onStop: () => v
   );
 }
 
-function DraftCard({ draft }: { draft: ChatDraft }) {
+function DraftCard({ draft, onOpened }: { draft: ChatDraft; onOpened?: () => void }) {
   const { t } = useTranslation();
   const setActiveAccountId = useMailStore((s) => s.setActiveAccountId);
   async function openInComposer() {
@@ -699,6 +730,7 @@ function DraftCard({ draft }: { draft: ChatDraft }) {
     } else {
       useComposeStore.getState().openCompose("new", null, { to: draft.to, cc: draft.cc, subject: draft.subject, body: draft.body });
     }
+    onOpened?.();
   }
   return (
     <article className="agent-draft">
@@ -795,6 +827,12 @@ function ChatAnswer({ entry, question, onRetry }: { entry: ChatEntry; question?:
   );
 }
 
+const ABOUT_SUGGESTIONS: Array<{ key: string; fallback: string }> = [
+  { key: "agent.suggestSummarize", fallback: "Summarise this thread" },
+  { key: "agent.suggestWant", fallback: "What do they want from me?" },
+  { key: "agent.suggestReply", fallback: "Draft a reply" },
+];
+
 const SUGGESTIONS: Array<{ key: string; fallback: string }> = [
   { key: "agent.suggestToday", fallback: "Anything that needs me today?" },
   { key: "agent.suggestWaiting", fallback: "What's waiting for my reply?" },
@@ -806,14 +844,31 @@ const SUGGESTIONS: Array<{ key: string; fallback: string }> = [
 function Composer({ running, onStop, showSuggestions }: { running: string[]; onStop: () => void; showSuggestions: boolean }) {
   const { t } = useTranslation();
   const { data: model, isLoading } = useAgentModel();
-  const { data: accounts = [] } = useAccountsQuery();
+  const { data: allAccounts = [], isSuccess: accountsLoaded } = useAccountsQuery();
+  // Gmail stays out of the assistant until Google's policy is checked (#107).
+  const accounts = allAccounts.filter((account) => account.provider !== "gmail");
+  const hasGmail = accounts.length < allAccounts.length;
   const activeAccountId = useMailStore((s) => s.activeAccountId);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const { send } = useChatMutations();
+  const askContext = useAskContext((s) => s.context);
+  const setAskContext = useAskContext((s) => s.setContext);
   const [text, setText] = useState("");
-  const [scope, setScope] = useState<string>(() => activeAccountId ?? "all");
+  const [chosenScope, setScope] = useState<string>(() => activeAccountId ?? "all");
+  // A Gmail account (or one that's gone) can't be the scope: use all. So
+  // is any account before the list has loaded (it might be Gmail).
+  const scope = chosenScope !== "all" && (!accountsLoaded || !accounts.some((account) => account.id === chosenScope))
+    ? "all"
+    : chosenScope;
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Asking about a mail: search its account, and be ready to type.
+  useEffect(() => {
+    if (!askContext) return;
+    setScope((current) => (current === "all" || current === askContext.accountId ? current : askContext.accountId));
+    inputRef.current?.focus();
+  }, [askContext]);
 
   useLayoutEffect(() => {
     const node = inputRef.current;
@@ -852,15 +907,31 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
   const submit = (value: string) => {
     const question = value.trim();
     if (!question || busy || send.isPending) return;
-    send.mutate({ text: question, accountIds: scope === "all" ? null : [scope] });
+    send.mutate({ text: question, accountIds: scope === "all" ? null : [scope], contextMessageId: askContext?.messageId ?? null });
     setText("");
+    setAskContext(null);
   };
 
   return (
     <div className="agent-composer">
-      {showSuggestions && !busy && (
+      {askContext && (
+        <div className="agent-context" role="status">
+          <span className="agent-context__label">{t("agent.aboutLabel", "About")}</span>
+          <span className="agent-context__subject">{askContext.subject || t("inbox.noSubject", "(no subject)")}</span>
+          <span className="agent-context__from">{askContext.from}</span>
+          <button
+            type="button"
+            className="agent-context__clear"
+            aria-label={t("agent.aboutClear", "Don't ask about this mail")}
+            onClick={() => setAskContext(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {(showSuggestions || askContext) && !busy && (
         <div className="agent-suggestions" role="group" aria-label={t("agent.suggestions", "Suggestions")}>
-          {SUGGESTIONS.map((item) => (
+          {(askContext ? ABOUT_SUGGESTIONS : SUGGESTIONS).map((item) => (
             <Chip key={item.key} onClick={() => submit(t(item.key, item.fallback))}>{t(item.key, item.fallback)}</Chip>
           ))}
         </div>
@@ -894,7 +965,9 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
             onChange={(event) => setScope(event.target.value)}
             aria-label={t("agent.scope", "Which accounts Pebble may read")}
           >
-            <option value="all">{t("agent.scopeAll", "All accounts")}</option>
+            <option value="all">
+              {hasGmail ? t("agent.scopeAllNoGmail", "All accounts except Gmail") : t("agent.scopeAll", "All accounts")}
+            </option>
             {accounts.map((account) => (
               <option key={account.id} value={account.id}>{account.account_label || account.email}</option>
             ))}
@@ -965,12 +1038,30 @@ export default function AgentThread() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blocks.length, events, chat.length, running.length, progress]);
 
+  // Mark read only what is shown (up to the newest unread message on
+  // screen, not ones that arrived after the list was fetched) and only
+  // while the window is actually visible.
+  const newestUnread = hasUnread
+    ? Math.max(...events.filter((event) => !event.readAt).map((event) => event.createdAt))
+    : null;
   useEffect(() => {
-    if (!hasUnread) return;
-    const timer = window.setTimeout(() => markRead.mutate(), 2500);
-    return () => window.clearTimeout(timer);
+    if (newestUnread === null) return;
+    let timer: number | undefined;
+    const arm = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (document.visibilityState === "visible") {
+        timer = window.setTimeout(() => markRead.mutate(newestUnread), 2500);
+      }
+    };
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => {
+      document.removeEventListener("visibilitychange", arm);
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasUnread]);
+  }, [newestUnread]);
 
   const onScroll = () => {
     const node = scrollRef.current;
@@ -1019,12 +1110,24 @@ export default function AgentThread() {
                 {divider && <div className="agent-thread__divider" role="separator">{t("agent.newMessages", "New")}</div>}
                 {separator && !divider && <div className="agent-thread__separator">{dayLabel(t, at, i18n.language)}</div>}
                 {item.kind === "block" && <BlockView block={item.block} compact={compact && !divider} />}
-                {item.kind === "chat" && item.entry.role === "user" && <UserReply><RichText text={item.entry.text} /></UserReply>}
+                {item.kind === "chat" && item.entry.role === "user" && (
+                  <UserReply>
+                    {item.entry.context && (
+                      <span className="agent-reply__about">
+                        {t("agent.aboutLine", "About: {{subject}}", { subject: item.entry.context.subject || t("inbox.noSubject", "(no subject)") })}
+                      </span>
+                    )}
+                    <RichText text={item.entry.text} />
+                  </UserReply>
+                )}
                 {item.kind === "chat" && item.entry.role === "assistant" && (
                   <ChatAnswer
                     entry={item.entry}
                     question={questionFor(item.entry.runId)}
-                    onRetry={(text) => send.mutate({ text, accountIds: questionFor(item.entry.runId)?.scope ?? null })}
+                    onRetry={(text) => {
+                      const question = questionFor(item.entry.runId);
+                      send.mutate({ text, accountIds: question?.scope ?? null, contextMessageId: question?.context?.messageId ?? null });
+                    }}
                   />
                 )}
                 {item.kind === "typing" && <Typing progress={progress[item.runId]} onStop={() => cancel.mutate(item.runId)} />}

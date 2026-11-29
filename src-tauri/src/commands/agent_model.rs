@@ -237,12 +237,7 @@ pub async fn test_agent_model(
     let mut request = client
         .post(&url)
         .timeout(Duration::from_secs(30))
-        .json(&serde_json::json!({
-            "model": config.model,
-            "messages": [{ "role": "user", "content": "Reply with the single word: OK" }],
-            "max_tokens": 5,
-            "temperature": 0,
-        }));
+        .json(&test_body(&config.model));
     if !config.api_key.is_empty() {
         request = request.bearer_auth(&config.api_key);
     }
@@ -267,18 +262,53 @@ pub async fn test_agent_model(
         Err(error) => AgentModelTest {
             ok: false,
             latency_ms,
-            message: if error.is_timeout() {
-                "The model didn't answer within 30 seconds".into()
-            } else {
-                error.to_string()
-            },
+            message: network_error(error),
         },
     })
+}
+
+/// The test request: small by asking for one word, without `max_tokens`
+/// (OpenAI's reasoning models reject it, and a thinking model can spend a
+/// few tokens thinking before it answers, which a tiny cap would turn into
+/// a false failure).
+fn test_body(model: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "Reply with the single word: OK" }],
+    })
+}
+
+/// A request error without the URL (it can carry an account id or a key).
+fn network_error(error: reqwest::Error) -> String {
+    if error.is_timeout() {
+        "The model didn't answer within 30 seconds".into()
+    } else {
+        error.without_url().to_string()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_test_request_has_no_token_cap() {
+        let body = test_body("o4-mini");
+        assert_eq!(body["model"], "o4-mini");
+        assert!(body.get("max_tokens").is_none() && body.get("max_completion_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn network_errors_leave_the_url_out() {
+        // Nothing listens on port 1.
+        let error = reqwest::Client::new()
+            .post("http://127.0.0.1:1/v1/secret-key-123/chat/completions")
+            .send()
+            .await
+            .unwrap_err();
+        let message = network_error(error);
+        assert!(!message.contains("secret-key-123"), "{message}");
+    }
 
     #[test]
     fn endpoint_urls_are_normalised() {

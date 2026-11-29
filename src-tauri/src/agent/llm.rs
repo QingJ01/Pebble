@@ -97,6 +97,11 @@ impl LlmError {
         matches!(self.status, Some(400 | 404 | 422 | 501))
             && (text.contains("tool") || text.contains("function"))
     }
+
+    /// The server rejected `reasoning_effort` (unknown field or value).
+    pub fn reasoning_unsupported(&self) -> bool {
+        matches!(self.status, Some(400 | 422)) && self.message.to_lowercase().contains("reasoning")
+    }
 }
 
 impl std::fmt::Display for LlmError {
@@ -148,6 +153,86 @@ pub fn parse_completion(body: &Value) -> Result<ChatMessage, LlmError> {
     Ok(parsed)
 }
 
+impl OpenAiCompatible {
+    fn body(&self, messages: &[ChatMessage]) -> Value {
+        serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+        })
+    }
+
+    async fn post(&self, body: &Value) -> Result<ChatMessage, LlmError> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .timeout(Duration::from_secs(90))
+            .json(body);
+        if !self.api_key.is_empty() {
+            request = request.bearer_auth(&self.api_key);
+        }
+        // Errors without the URL: it can carry an account id or a key.
+        let response = request.send().await.map_err(|e| LlmError {
+            status: None,
+            message: if e.is_timeout() {
+                "The model didn't answer in time".into()
+            } else {
+                e.without_url().to_string()
+            },
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(LlmError {
+                status: Some(status.as_u16()),
+                message: text.chars().take(300).collect(),
+            });
+        }
+        let json: Value = response.json().await.map_err(|e| LlmError {
+            status: None,
+            message: format!("Unreadable reply from the model: {}", e.without_url()),
+        })?;
+        parse_completion(&json)
+    }
+
+    /// A plain answer without the model's thinking step, for short tasks
+    /// that must be quick (notification triage, the briefing summary).
+    /// Thinking models are several times slower and no more accurate there.
+    /// A server that doesn't know `reasoning_effort` gets the request again
+    /// without it, and later requests to it (same URL and model, for the
+    /// life of the process) leave it out from the start.
+    pub async fn complete_quick(&self, messages: &[ChatMessage]) -> Result<ChatMessage, LlmError> {
+        let mut body = self.body(messages);
+        let key = format!("{}\n{}", self.url, self.model);
+        if no_reasoning_effort()
+            .lock()
+            .is_ok_and(|set| set.contains(&key))
+        {
+            return self.post(&body).await;
+        }
+        body["reasoning_effort"] = "none".into();
+        match self.post(&body).await {
+            Err(error) if error.reasoning_unsupported() => {
+                if let Ok(mut set) = no_reasoning_effort().lock() {
+                    set.insert(key);
+                }
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("reasoning_effort");
+                }
+                self.post(&body).await
+            }
+            other => other,
+        }
+    }
+}
+
+/// Endpoints (URL and model) known to reject `reasoning_effort`.
+fn no_reasoning_effort() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
 impl Llm for OpenAiCompatible {
     fn complete<'a>(
         &'a self,
@@ -155,44 +240,12 @@ impl Llm for OpenAiCompatible {
         tools: Option<&'a Value>,
     ) -> LlmFuture<'a> {
         Box::pin(async move {
-            let mut body = serde_json::json!({
-                "model": self.model,
-                "messages": messages,
-                "temperature": 0.2,
-            });
+            let mut body = self.body(messages);
             if let Some(tools) = tools {
                 body["tools"] = tools.clone();
                 body["tool_choice"] = "auto".into();
             }
-            let mut request = self
-                .client
-                .post(&self.url)
-                .timeout(Duration::from_secs(90))
-                .json(&body);
-            if !self.api_key.is_empty() {
-                request = request.bearer_auth(&self.api_key);
-            }
-            let response = request.send().await.map_err(|e| LlmError {
-                status: None,
-                message: if e.is_timeout() {
-                    "The model didn't answer in time".into()
-                } else {
-                    e.to_string()
-                },
-            })?;
-            let status = response.status();
-            if !status.is_success() {
-                let text = response.text().await.unwrap_or_default();
-                return Err(LlmError {
-                    status: Some(status.as_u16()),
-                    message: text.chars().take(300).collect(),
-                });
-            }
-            let json: Value = response.json().await.map_err(|e| LlmError {
-                status: None,
-                message: format!("Unreadable reply from the model: {e}"),
-            })?;
-            parse_completion(&json)
+            self.post(&body).await
         })
     }
 }
@@ -239,6 +292,126 @@ mod tests {
             message: "bad key".into(),
         };
         assert!(!auth.tools_unsupported());
+    }
+
+    #[test]
+    fn recognises_servers_without_reasoning_effort() {
+        let rejected = LlmError {
+            status: Some(400),
+            message: "Unrecognized request argument supplied: reasoning_effort".into(),
+        };
+        assert!(rejected.reasoning_unsupported());
+        let other = LlmError {
+            status: Some(400),
+            message: "context length exceeded".into(),
+        };
+        assert!(!other.reasoning_unsupported());
+    }
+
+    /// A one-shot local server: answers each request with the next reply and
+    /// records the bodies it got.
+    async fn serve(
+        replies: Vec<(u16, &'static str)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            for (status, reply) in replies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let length = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + 4 + length {
+                            log.lock()
+                                .unwrap()
+                                .push(serde_json::from_slice(&buf[head_end + 4..]).unwrap());
+                            break;
+                        }
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (url, seen)
+    }
+
+    fn client(url: String) -> OpenAiCompatible {
+        OpenAiCompatible {
+            client: reqwest::Client::new(),
+            url,
+            model: "m".into(),
+            api_key: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn quick_answers_turn_thinking_off_and_retry_without_it_when_rejected() {
+        let ok = r#"{"choices":[{"message":{"role":"assistant","content":"hi","reasoning_content":"..."}}]}"#;
+        let (url, seen) = serve(vec![(200, ok)]).await;
+        let reply = client(url)
+            .complete_quick(&[ChatMessage::user("x")])
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("hi"));
+        assert_eq!(seen.lock().unwrap()[0]["reasoning_effort"], "none");
+
+        let rejected = r#"{"error":{"message":"Unsupported parameter: 'reasoning_effort'"}}"#;
+        let (url, seen) = serve(vec![(400, rejected), (200, ok), (200, ok)]).await;
+        let rejecting = client(url);
+        let reply = rejecting
+            .complete_quick(&[ChatMessage::user("x")])
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("hi"));
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert!(
+                seen[1].get("reasoning_effort").is_none(),
+                "retried without it"
+            );
+        }
+        // The next request to that server leaves it out from the start: one
+        // round trip, not two.
+        let reply = rejecting
+            .complete_quick(&[ChatMessage::user("y")])
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("hi"));
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 3);
+            assert!(seen[2].get("reasoning_effort").is_none());
+        }
+
+        let (url, _) = serve(vec![(400, r#"{"error":"bad"}"#)]).await;
+        let error = client(url)
+            .complete_quick(&[ChatMessage::user("x")])
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, Some(400), "other errors aren't retried");
     }
 
     #[test]

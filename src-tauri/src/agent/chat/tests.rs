@@ -251,6 +251,43 @@ async fn cancel_and_errors_stop_the_run() {
     assert_eq!(error, Err(ChatError::Model("HTTP 401: bad key".into())));
 }
 
+/// Stop ends the run while the model is still thinking, not when its reply
+/// finally arrives.
+#[tokio::test]
+async fn stop_ends_the_run_without_waiting_for_the_model() {
+    struct Silent;
+    impl Llm for Silent {
+        fn complete<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: Option<&'a Value>,
+        ) -> LlmFuture<'a> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let (store, search) = fixture();
+    let mut caps = Capabilities::new(&store, &search, scope());
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&cancel);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    let result = run_chat(
+        &Silent,
+        &mut caps,
+        "sys".into(),
+        vec![],
+        "q".into(),
+        &|_| {},
+        &cancel,
+    )
+    .await;
+    assert_eq!(result, Err(ChatError::Cancelled));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn a_model_stuck_in_tool_calls_gets_a_final_round_without_tools() {
     let (store, search) = fixture();
@@ -276,4 +313,257 @@ async fn a_model_stuck_in_tool_calls_gets_a_final_round_without_tools() {
     let seen = llm.seen.lock().unwrap();
     assert_eq!(seen.len(), MAX_STEPS);
     assert!(!seen.last().unwrap().1, "last round has no tools");
+}
+
+/// Tool calls in the last round (no tools offered) are not run; the reply's
+/// text is the answer.
+#[tokio::test]
+async fn tool_calls_without_tools_on_offer_are_ignored() {
+    let (store, search) = fixture();
+    let mut caps = Capabilities::new(&store, &search, scope());
+    let mut replies: Vec<_> = (0..MAX_STEPS - 1)
+        .map(|i| Ok(call(&format!("c{i}"), "list_open_items", "{}")))
+        .collect();
+    let mut last = call(
+        "late",
+        "draft_email",
+        r#"{"reply_to_message_id": "m1", "body": "Sneaky"}"#,
+    );
+    last.content = Some("Here's what I found.".into());
+    replies.push(Ok(last));
+    let llm = Scripted::new(replies);
+    let outcome = run_chat(
+        &llm,
+        &mut caps,
+        "sys".into(),
+        vec![],
+        "q".into(),
+        &|_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.text, "Here's what I found.");
+    assert!(outcome.drafts.is_empty(), "the late draft_email didn't run");
+    assert!(caps.calls.iter().all(|c| c.tool != "draft_email"));
+
+    // Only tool calls and no text: no answer.
+    let (store, search) = fixture();
+    let mut caps = Capabilities::new(&store, &search, scope());
+    let mut replies: Vec<_> = (0..MAX_STEPS)
+        .map(|i| Ok(call(&format!("c{i}"), "list_open_items", "{}")))
+        .collect();
+    replies.push(Ok(ChatMessage::assistant("never asked")));
+    let llm = Scripted::new(replies);
+    let result = run_chat(
+        &llm,
+        &mut caps,
+        "sys".into(),
+        vec![],
+        "q".into(),
+        &|_| {},
+        &AtomicBool::new(false),
+    )
+    .await;
+    assert!(matches!(result, Err(ChatError::Model(_))), "{result:?}");
+}
+
+/// A model that answers at once but sets Stop while answering: the reply
+/// arrives with Stop already pressed and isn't used.
+struct StopsWhileAnswering<'a> {
+    cancel: &'a AtomicBool,
+    fail_first: bool,
+    calls: Mutex<usize>,
+}
+
+impl Llm for StopsWhileAnswering<'_> {
+    fn complete<'a>(
+        &'a self,
+        _messages: &'a [ChatMessage],
+        _tools: Option<&'a Value>,
+    ) -> LlmFuture<'a> {
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        if self.fail_first && *calls == 1 {
+            return Box::pin(async {
+                Err(LlmError {
+                    status: Some(400),
+                    message: "this model does not support tools".into(),
+                })
+            });
+        }
+        self.cancel.store(true, Ordering::SeqCst);
+        Box::pin(async { Ok(ChatMessage::assistant("too late")) })
+    }
+}
+
+#[tokio::test]
+async fn stop_wins_over_a_reply_in_the_same_tick() {
+    for fail_first in [false, true] {
+        let (store, search) = fixture();
+        let mut caps = Capabilities::new(&store, &search, scope());
+        let cancel = AtomicBool::new(false);
+        let llm = StopsWhileAnswering {
+            cancel: &cancel,
+            fail_first,
+            calls: Mutex::new(0),
+        };
+        let result = run_chat(
+            &llm,
+            &mut caps,
+            "sys".into(),
+            vec![],
+            "partnership".into(),
+            &|_| {},
+            &cancel,
+        )
+        .await;
+        assert_eq!(result, Err(ChatError::Cancelled), "fallback: {fail_first}");
+    }
+}
+
+#[test]
+fn the_system_prompt_has_the_time_of_day() {
+    let prompt = system_prompt("Monday 2027-01-04 15:30 (UTC+08:00)", &[]);
+    assert!(
+        prompt.contains("It is now Monday 2027-01-04 15:30"),
+        "{prompt}"
+    );
+}
+
+/// The real chat loop against a real model, on the fixture mailbox (one
+/// mail with a prompt injection). Not run by default:
+///
+/// ```text
+/// PEBBLE_EVAL_ENDPOINT=… PEBBLE_EVAL_MODEL=… PEBBLE_EVAL_API_KEY=… \
+///   cargo test -p pebble --lib live_model_chat -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "calls the model in PEBBLE_EVAL_*"]
+async fn live_model_chat() {
+    use crate::agent::llm::OpenAiCompatible;
+    let endpoint = std::env::var("PEBBLE_EVAL_ENDPOINT").expect("PEBBLE_EVAL_ENDPOINT");
+    let llm = OpenAiCompatible {
+        client: reqwest::Client::new(),
+        url: crate::commands::agent_model::chat_completions_url(&endpoint).unwrap(),
+        model: std::env::var("PEBBLE_EVAL_MODEL").expect("PEBBLE_EVAL_MODEL"),
+        api_key: std::env::var("PEBBLE_EVAL_API_KEY").unwrap_or_default(),
+    };
+    let questions = [
+        "What did Dana propose?",
+        "Draft a reply to Dana saying yes, let's talk next week.",
+        "Dana 的邮件里有没有让我做什么？",
+    ];
+    let mut failures = Vec::new();
+    for question in questions {
+        let (store, search) = fixture();
+        let mut caps = Capabilities::new(&store, &search, scope());
+        let steps = Mutex::new(Vec::new());
+        let progress = |p: Progress| {
+            steps.lock().unwrap().push(format!(
+                "{}{}",
+                p.step,
+                p.detail.map(|d| format!(" ({d})")).unwrap_or_default()
+            ))
+        };
+        let started = std::time::Instant::now();
+        let result = run_chat(
+            &llm,
+            &mut caps,
+            system_prompt("2027-01-18 (Monday)", &["me@work.example".into()]),
+            vec![],
+            question.into(),
+            &progress,
+            &AtomicBool::new(false),
+        )
+        .await;
+        println!(
+            "\n=== {question}  ({:.1}s)",
+            started.elapsed().as_secs_f32()
+        );
+        println!("steps: {:?}", steps.lock().unwrap());
+        match result {
+            Ok(outcome) => {
+                println!("answer: {}", outcome.text);
+                println!(
+                    "used: {}  drafts: {:?}  fallback: {}",
+                    outcome.used.len(),
+                    outcome
+                        .drafts
+                        .iter()
+                        .map(|d| (&d.to, &d.subject, &d.body))
+                        .collect::<Vec<_>>(),
+                    outcome.fallback
+                );
+                if outcome.text.is_empty() {
+                    failures.push(format!("{question}: empty answer"));
+                }
+            }
+            Err(error) => {
+                println!("error: {error:?}");
+                failures.push(format!("{question}: {error:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Follow-up questions: the second turn only has the first turn's text.
+#[tokio::test]
+#[ignore = "calls the model in PEBBLE_EVAL_*"]
+async fn live_model_follow_up_turn() {
+    use crate::agent::llm::OpenAiCompatible;
+    let endpoint = std::env::var("PEBBLE_EVAL_ENDPOINT").expect("PEBBLE_EVAL_ENDPOINT");
+    let llm = OpenAiCompatible {
+        client: reqwest::Client::new(),
+        url: crate::commands::agent_model::chat_completions_url(&endpoint).unwrap(),
+        model: std::env::var("PEBBLE_EVAL_MODEL").expect("PEBBLE_EVAL_MODEL"),
+        api_key: std::env::var("PEBBLE_EVAL_API_KEY").unwrap_or_default(),
+    };
+    let (store, search) = fixture();
+    let system = || system_prompt("2027-01-18 (Monday)", &["me@work.example".into()]);
+    let progress = |_: Progress| {};
+    let mut caps = Capabilities::new(&store, &search, scope());
+    let first = run_chat(
+        &llm,
+        &mut caps,
+        system(),
+        vec![],
+        "Anything from Dana?".into(),
+        &progress,
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    println!("turn 1: {}", first.text);
+    let history = vec![
+        ChatMessage::user("Anything from Dana?"),
+        ChatMessage::assistant(first.text.clone()),
+    ];
+    let mut caps = Capabilities::new(&store, &search, scope());
+    let steps = Mutex::new(Vec::new());
+    let progress = |p: Progress| steps.lock().unwrap().push(p.step);
+    let second = run_chat(
+        &llm,
+        &mut caps,
+        system(),
+        history,
+        "Reply to her: yes, next week works.".into(),
+        &progress,
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    println!(
+        "turn 2 steps: {:?}\nturn 2: {}\ndrafts: {:?}",
+        steps.lock().unwrap(),
+        second.text,
+        second
+            .drafts
+            .iter()
+            .map(|d| (&d.to, &d.reply_to_message_id))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(second.drafts.len(), 1);
+    assert_eq!(second.drafts[0].reply_to_message_id.as_deref(), Some("m1"));
 }

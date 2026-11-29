@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 /** Mirrors `pebble_notify::Mode` (snake_case). */
@@ -24,6 +24,8 @@ export interface NotifyPrefs {
   modelSendBody: boolean;
   /** Proactive agent (defaults row only). */
   briefingEnabled: boolean;
+  /** Add an AI summary to the briefing (sends senders and subjects to the model). */
+  briefingSummary?: boolean;
   /** Local minute of day for the daily briefing. */
   briefingMinute: number;
   awaitingReplyEnabled: boolean;
@@ -96,6 +98,8 @@ export const markDigestSeen = () => invoke<number>("mark_digest_seen");
 export const notifyFeedback = (accountId: string, messageId: string, important: boolean) =>
   invoke<FeedbackResult>("notify_feedback", { accountId, messageId, important });
 
+const SAVE_PREFS_KEY = ["notify", "save-prefs"] as const;
+
 /** Refetch notify queries whenever the backend reports a change. */
 export function useNotifyChangedInvalidation() {
   const queryClient = useQueryClient();
@@ -103,7 +107,13 @@ export function useNotifyChangedInvalidation() {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen(NOTIFY_CHANGED_EVENT, () => {
-      void queryClient.invalidateQueries({ queryKey: notifyKeys.all });
+      // While settings saves are on their way, a refetch could bring back a
+      // value from before the latest edit; the last save refreshes them.
+      const saving = queryClient.isMutating({ mutationKey: SAVE_PREFS_KEY }) > 0;
+      void queryClient.invalidateQueries({
+        queryKey: notifyKeys.all,
+        predicate: (query) => !saving || query.queryKey[1] !== notifyKeys.settings[1],
+      });
     }).then((fn) => {
       if (disposed) fn();
       else unlisten = fn;
@@ -131,13 +141,50 @@ export function useDigest() {
   return useQuery({ queryKey: notifyKeys.digest, queryFn: () => listDigest() });
 }
 
-/** Save prefs and refresh. */
+/** `settings` with `prefs` stored for `accountId` (`null` = the defaults). */
+export function withSavedPrefs(settings: NotifySettings, accountId: string | null, prefs: NotifyPrefs): NotifySettings {
+  return accountId
+    ? { ...settings, accounts: { ...settings.accounts, [accountId]: prefs } }
+    : { ...settings, defaults: prefs };
+}
+
+/**
+ * Save preferences built from the latest settings. The change is applied to
+ * the cached settings at once, so a second quick edit (the end time right
+ * after the start time) builds on the first instead of reverting it.
+ */
 export function useSaveNotifyPrefs() {
   const queryClient = useQueryClient();
-  return useMutation({
+  const mutation = useMutation({
+    mutationKey: SAVE_PREFS_KEY,
     mutationFn: ({ accountId, prefs }: { accountId: string | null; prefs: NotifyPrefs }) => setNotifyPrefs(accountId, prefs),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: notifyKeys.settings }),
+    onSettled: () => {
+      // Refetch after the last pending save only (this one still counts).
+      if (queryClient.isMutating({ mutationKey: SAVE_PREFS_KEY }) <= 1) {
+        return queryClient.invalidateQueries({ queryKey: notifyKeys.settings });
+      }
+    },
   });
+  const { mutate } = mutation;
+  /** Build the prefs for `accountId` from the latest settings and save them. Returns false when nothing was saved. */
+  const update = useCallback(
+    (
+      accountId: string | null,
+      build: (latest: NotifySettings) => NotifyPrefs | null,
+      options?: { onError?: (error: unknown) => void },
+    ): boolean => {
+      const latest = queryClient.getQueryData<NotifySettings>(notifyKeys.settings);
+      if (!latest) return false;
+      const prefs = build(latest);
+      if (!prefs) return false;
+      void queryClient.cancelQueries({ queryKey: notifyKeys.settings });
+      queryClient.setQueryData<NotifySettings>(notifyKeys.settings, withSavedPrefs(latest, accountId, prefs));
+      mutate({ accountId, prefs }, options);
+      return true;
+    },
+    [queryClient, mutate],
+  );
+  return { update, isPending: mutation.isPending };
 }
 
 export function useSenderPrefMutations() {

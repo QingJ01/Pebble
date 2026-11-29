@@ -62,6 +62,7 @@ describe("MCP connections", () => {
     wrap(<ConnectionsTab />);
     expect(await screen.findByText("/Applications/Pebble.app/Contents/MacOS/pebble --mcp --endpoint /data/mcp.sock")).toBeTruthy();
     expect(await screen.findByText("Claude Desktop · Search")).toBeTruthy();
+    expect(screen.getByText(/app names are self-reported/)).toBeTruthy();
     expect(screen.getByText(/3 results/)).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText("Let MCP clients use Pebble"));
@@ -91,6 +92,27 @@ describe("MCP connections", () => {
     fireEvent.change(within(dialog).getByRole("combobox", { name: "Access to me@work.example" }), { target: { value: "metadata" } });
     fireEvent.click(allow);
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("mcp_respond_pair", { id: "p1", approve: true, grants: { work: "metadata" } }));
+  });
+
+  it("says the name can't be verified and shows who started the app", async () => {
+    mockInvoke.mockImplementation((command) =>
+      command === "mcp_pending_pairs"
+        ? Promise.resolve([{ id: "p2", client: "Claude Desktop", createdAt: 3, program: "/Applications/Pebble.app/Contents/MacOS/pebble", launcher: "/Applications/Claude.app/Contents/MacOS/Claude" }])
+        : command === "list_accounts"
+          ? Promise.resolve(accounts)
+          : Promise.resolve(null),
+    );
+    wrap(<PairDialog />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/can't verify which app this really is/)).toBeTruthy();
+    expect(within(dialog).getByText("Started by: /Applications/Claude.app/Contents/MacOS/Claude")).toBeTruthy();
+    expect(within(dialog).getByText("Connecting program: /Applications/Pebble.app/Contents/MacOS/pebble")).toBeTruthy();
+  });
+
+  it("shows no origin lines when the system can't say", async () => {
+    wrap(<PairDialog />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/Started by/)).toBeNull();
   });
 
   it("denies with no access", async () => {

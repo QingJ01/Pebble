@@ -144,20 +144,97 @@ fn row_to_event(row: &rusqlite::Row) -> rusqlite::Result<AgentEvent> {
     })
 }
 
+/// Mail providers whose domain many unrelated people share: a reply from
+/// "someone at the same domain" means nothing there.
+fn is_shared_mail_domain(domain: &str) -> bool {
+    const SHARED: &[&str] = &[
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "live.com",
+        "msn.com",
+        "yahoo.com",
+        "ymail.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "aol.com",
+        "qq.com",
+        "163.com",
+        "126.com",
+        "yeah.net",
+        "foxmail.com",
+        "sina.com",
+        "sohu.com",
+        "proton.me",
+        "protonmail.com",
+        "pm.me",
+        "mail.ru",
+        "zoho.com",
+        "fastmail.com",
+        "hey.com",
+        "tutanota.com",
+    ];
+    // Country variants: gmx.de, yandex.ru, yahoo.co.jp, hotmail.co.uk, …
+    const SHARED_FAMILIES: &[&str] = &["gmx", "yandex", "yahoo", "hotmail", "outlook", "live"];
+    let domain = domain.trim().to_lowercase();
+    SHARED.contains(&domain.as_str())
+        || domain
+            .split_once('.')
+            .is_some_and(|(first, _)| SHARED_FAMILIES.contains(&first))
+}
+
+/// When a new follow-up starts counting replies.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WatchStart {
+    /// When the mail goes out, for a scheduled send (default: now).
+    pub sends_at: Option<i64>,
+    /// Date of the message replied to (or followed): only mail strictly
+    /// newer than it can be the answer.
+    pub after_date: Option<i64>,
+}
+
+impl WatchStart {
+    /// The follow-up's `created_at`: the send time, and late enough that
+    /// the clock-skew allowance never reaches back to the replied-to mail.
+    fn created_at(&self, now: i64) -> i64 {
+        const MAX_AHEAD: i64 = 366 * 24 * 60 * 60;
+        let mut start = self
+            .sends_at
+            .filter(|at| *at > now && *at <= now + MAX_AHEAD)
+            .unwrap_or(now);
+        if let Some(after) = self.after_date {
+            start = start.max(after.min(now) + 1 + WATCH_CLOCK_SKEW);
+        }
+        start
+    }
+}
+
 impl ThreadWatch {
+    /// Mail dated before this is not an answer (allows a few minutes of
+    /// clock skew between servers).
+    fn replies_from(&self) -> i64 {
+        self.created_at - WATCH_CLOCK_SKEW
+    }
+
     /// Whether `message` (already known to be from someone else, and not
     /// automated) is the reply this watch waits for.
     pub fn matches(&self, message: &Message) -> bool {
-        if self.status != "active" || message.account_id != self.account_id {
+        self.status == "active" && self.answers(message)
+    }
+
+    /// [`Self::matches`] without the status check.
+    fn answers(&self, message: &Message) -> bool {
+        if message.account_id != self.account_id {
             return false;
         }
         if self.anchor_message_id.as_deref() == Some(message.id.as_str()) {
             return false;
         }
         // Mail older than the follow-up (a late sync, an earlier message
-        // in the thread) is not its answer. A few minutes of clock skew
-        // between servers are allowed.
-        if message.date < self.created_at - WATCH_CLOCK_SKEW {
+        // in the thread, the mail being replied to) is not its answer.
+        if message.date < self.replies_from() {
             return false;
         }
         if let (Some(watched), Some(thread)) = (&self.thread_id, &message.thread_id) {
@@ -168,16 +245,18 @@ impl ThreadWatch {
             return watched == thread;
         }
         // Subject matching (sent mail not threaded yet) needs the people we
-        // wait for, or someone at their domain; "Weekly sync" from anyone
-        // else is another conversation.
+        // wait for, or someone at their (own, not a free-mail) domain;
+        // "Weekly sync" from anyone else is another conversation.
         let from = message.from_address.trim().to_lowercase();
         let domain = |address: &str| address.rsplit_once('@').map(|(_, d)| d.to_string());
         let from_ok = self.participants.contains(&from)
-            || domain(&from).is_some_and(|d| {
-                self.participants
-                    .iter()
-                    .any(|p| domain(p).as_deref() == Some(d.as_str()))
-            });
+            || domain(&from)
+                .filter(|d| !is_shared_mail_domain(d))
+                .is_some_and(|d| {
+                    self.participants
+                        .iter()
+                        .any(|p| domain(p).as_deref() == Some(d.as_str()))
+                });
         !self.participants.is_empty()
             && !self.subject_key.is_empty()
             && from_ok
@@ -187,6 +266,17 @@ impl ThreadWatch {
 
 impl Store {
     pub fn create_thread_watch(&self, input: &NewThreadWatch, now: i64) -> Result<ThreadWatch> {
+        self.create_thread_watch_starting(input, now, WatchStart::default())
+    }
+
+    /// [`Self::create_thread_watch`] for mail sent later (a scheduled send)
+    /// or replying to a message: replies count from `start`.
+    pub fn create_thread_watch_starting(
+        &self,
+        input: &NewThreadWatch,
+        now: i64,
+        start: WatchStart,
+    ) -> Result<ThreadWatch> {
         if input.thread_id.is_none() && subject_key(&input.subject).is_empty() {
             return Err(PebbleError::Validation(
                 "A follow-up needs a thread or a subject".into(),
@@ -214,7 +304,7 @@ impl Store {
                 input.source.clone()
             },
             conversation_id: input.conversation_id.clone(),
-            created_at: now,
+            created_at: start.created_at(now),
             deadline: input.deadline,
             nudged_at: None,
             matched_message_id: None,
@@ -352,7 +442,8 @@ impl Store {
             }
             if let Some(deadline) = deadline {
                 conn.execute(
-                    "UPDATE thread_watches SET deadline = ?2, nudged_at = NULL, updated_at = ?3 WHERE id = ?1",
+                    "UPDATE thread_watches SET deadline = ?2, nudged_at = NULL, updated_at = ?3
+                     WHERE id = ?1 AND status IN ('active', 'paused')",
                     params![id, deadline, now],
                 )?;
             }
@@ -375,44 +466,80 @@ impl Store {
     }
 
     /// Replies to `watch` already in the store, oldest first: messages in
-    /// its thread, newer than the follow-up, from someone other than the
-    /// account, not auto-replies. Catches replies that arrived while the
-    /// watch was paused, were filed away, or synced without notifying. The
-    /// caller drops bot senders.
+    /// its thread (or, before the sent mail is threaded, with its subject
+    /// from the people it waits for), newer than the follow-up, from
+    /// someone other than the account, not auto-replies. Catches replies
+    /// that arrived while the watch was paused, were filed away, or synced
+    /// without notifying. The caller drops bot senders.
     pub fn stored_replies_for_watch(&self, watch: &ThreadWatch) -> Result<Vec<Message>> {
-        let Some(thread_id) = watch.thread_id.as_deref() else {
-            return Ok(Vec::new());
-        };
+        let thread_id = self.fill_watch_thread(watch)?;
         let ids: Vec<String> = self.with_read(|conn| {
-            let mut stmt = conn.prepare_cached(
+            let thread_filter = if thread_id.is_some() {
+                "AND m.thread_id = ?2"
+            } else {
+                // Not threaded yet: candidates by date, matched below.
+                "AND ?2 IS NULL"
+            };
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT m.id FROM messages m
                  LEFT JOIN message_signals s ON s.message_id = m.id
-                 WHERE m.account_id = ?1 AND m.thread_id = ?2 AND m.date >= ?3
+                 WHERE m.account_id = ?1 {thread_filter} AND m.date >= ?3
                    AND m.is_deleted = 0 AND m.is_draft = 0
                    AND lower(trim(m.from_address)) <>
                        (SELECT lower(trim(email)) FROM accounts WHERE id = ?1)
                    AND (s.bits IS NULL OR (s.bits & 1) = 0)
-                 ORDER BY m.date",
-            )?;
+                 ORDER BY m.date LIMIT 500"
+            ))?;
             let rows = stmt
                 .query_map(
-                    params![
-                        watch.account_id,
-                        thread_id,
-                        watch.created_at - WATCH_CLOCK_SKEW
-                    ],
+                    params![watch.account_id, thread_id, watch.replies_from()],
                     |row| row.get(0),
                 )?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             Ok(rows)
         })?;
+        let watch = ThreadWatch {
+            thread_id,
+            ..watch.clone()
+        };
         let mut messages: Vec<Message> = self
             .get_messages_batch(&ids)?
             .into_iter()
-            .filter(|m| watch.anchor_message_id.as_deref() != Some(m.id.as_str()))
+            .filter(|m| watch.answers(m))
             .collect();
         messages.sort_by_key(|m| m.date);
         Ok(messages)
+    }
+
+    /// The thread a follow-up waits in. Mail followed while sending has no
+    /// thread yet: once its sent copy (or the message it was created from)
+    /// is threaded, the watch takes that thread, so replies are found by
+    /// thread from then on (also after a pause).
+    pub fn fill_watch_thread(&self, watch: &ThreadWatch) -> Result<Option<String>> {
+        if watch.thread_id.is_some() {
+            return Ok(watch.thread_id.clone());
+        }
+        let anchor = watch
+            .anchor_message_id
+            .as_deref()
+            .filter(|a| !a.starts_with("send:"));
+        let thread = match anchor {
+            Some(anchor) => self.get_message(anchor)?.and_then(|m| m.thread_id),
+            None => match self.sent_copy_for_watch(watch)? {
+                Some(id) => self.get_message(&id)?.and_then(|m| m.thread_id),
+                None => None,
+            },
+        };
+        if let Some(thread) = &thread {
+            self.with_write(|conn| {
+                conn.execute(
+                    "UPDATE thread_watches SET thread_id = ?2 WHERE id = ?1 AND thread_id IS NULL",
+                    params![watch.id, thread],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(thread)
     }
 
     /// Active watches past their deadline that have not been nudged yet.
@@ -430,13 +557,27 @@ impl Store {
         })
     }
 
-    pub fn mark_thread_watch_nudged(&self, id: &str, now: i64) -> Result<()> {
+    /// Claim the overdue nudge for `watch`: only while it is still active,
+    /// not nudged, and its deadline is still `deadline` (the user may have
+    /// extended it or a reply completed it meanwhile). `true` when claimed.
+    pub fn claim_thread_watch_nudge(&self, id: &str, deadline: i64, now: i64) -> Result<bool> {
         self.with_write(|conn| {
-            conn.execute(
-                "UPDATE thread_watches SET nudged_at = ?2, updated_at = ?2 WHERE id = ?1",
-                params![id, now],
-            )?;
-            Ok(())
+            Ok(conn.execute(
+                "UPDATE thread_watches SET nudged_at = ?3, updated_at = ?3
+                 WHERE id = ?1 AND status = 'active' AND nudged_at IS NULL AND deadline = ?2",
+                params![id, deadline, now],
+            )? == 1)
+        })
+    }
+
+    /// Delete finished (done / cancelled) follow-ups last changed before
+    /// `before`.
+    pub fn prune_thread_watches(&self, before: i64) -> Result<usize> {
+        self.with_write(|conn| {
+            Ok(conn.execute(
+                "DELETE FROM thread_watches WHERE status IN ('done', 'cancelled') AND updated_at < ?1",
+                params![before],
+            )?)
         })
     }
 
@@ -529,11 +670,13 @@ impl Store {
         })
     }
 
-    pub fn mark_agent_events_read(&self, now: i64) -> Result<usize> {
+    /// Mark events created up to `up_to` (the newest one the user saw)
+    /// as read; later ones stay unread.
+    pub fn mark_agent_events_read(&self, up_to: i64, now: i64) -> Result<usize> {
         self.with_write(|conn| {
             Ok(conn.execute(
-                "UPDATE agent_events SET read_at = ?1 WHERE read_at IS NULL",
-                params![now],
+                "UPDATE agent_events SET read_at = ?1 WHERE read_at IS NULL AND created_at <= ?2",
+                params![now, up_to],
             )?)
         })
     }
@@ -541,7 +684,9 @@ impl Store {
     pub fn dismiss_agent_event(&self, id: &str, now: i64) -> Result<()> {
         self.with_write(|conn| {
             conn.execute(
-                "UPDATE agent_events SET dismissed_at = ?2, read_at = COALESCE(read_at, ?2) WHERE id = ?1",
+                "UPDATE agent_events SET dismissed_at = ?2, read_at = COALESCE(read_at, ?2),
+                     push_state = CASE WHEN push_state = 'pending' THEN 'in_app' ELSE push_state END
+                 WHERE id = ?1",
                 params![id, now],
             )?;
             Ok(())
@@ -572,7 +717,8 @@ impl Store {
                        WHERE mf.message_id = m.id AND f.role = 'inbox')
                    AND (m.thread_id IS NULL OR NOT EXISTS (
                        SELECT 1 FROM messages later
-                       WHERE later.thread_id = m.thread_id AND later.is_deleted = 0
+                       WHERE later.thread_id = m.thread_id AND later.account_id = m.account_id
+                         AND later.is_deleted = 0
                          AND later.is_draft = 0 AND later.id <> m.id
                          AND (later.date > m.date OR (later.date = m.date AND later.id > m.id))))
                  ORDER BY m.date DESC LIMIT ?5",
@@ -587,21 +733,31 @@ impl Store {
         })
     }
 
-    /// Whether anyone (the user included) wrote in `thread_id` after
-    /// `message_id` (by date), or the message is gone.
+    /// Whether the mail no longer waits for the user: anyone (the user
+    /// included) wrote in its thread after it (by date), or it left the
+    /// inbox (archived, moved, deleted).
     pub fn message_answered_or_gone(&self, message_id: &str) -> Result<bool> {
         self.with_read(|conn| {
-            let row: Option<(Option<String>, i64, i64)> = conn
+            let row: Option<(String, Option<String>, i64, i64)> = conn
                 .query_row(
-                    "SELECT thread_id, date, is_deleted FROM messages WHERE id = ?1",
+                    "SELECT account_id, thread_id, date, is_deleted FROM messages WHERE id = ?1",
                     params![message_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
-            let Some((thread_id, date, deleted)) = row else {
+            let Some((account_id, thread_id, date, deleted)) = row else {
                 return Ok(true);
             };
             if deleted != 0 {
+                return Ok(true);
+            }
+            let in_inbox = conn
+                .prepare_cached(
+                    "SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                     WHERE mf.message_id = ?1 AND f.role = 'inbox' LIMIT 1",
+                )?
+                .exists(params![message_id])?;
+            if !in_inbox {
                 return Ok(true);
             }
             let Some(thread_id) = thread_id else {
@@ -609,10 +765,10 @@ impl Store {
             };
             Ok(conn
                 .prepare_cached(
-                    "SELECT 1 FROM messages WHERE thread_id = ?1 AND id <> ?2 AND is_deleted = 0
-                       AND is_draft = 0 AND date > ?3 LIMIT 1",
+                    "SELECT 1 FROM messages WHERE thread_id = ?1 AND account_id = ?4 AND id <> ?2
+                       AND is_deleted = 0 AND is_draft = 0 AND date > ?3 LIMIT 1",
                 )?
-                .exists(params![thread_id, message_id, date])?)
+                .exists(params![thread_id, message_id, date, account_id])?)
         })
     }
 
@@ -620,14 +776,14 @@ impl Store {
     /// the message is gone (the user handled a deadline by replying).
     pub fn replied_by_after(&self, message_id: &str, address: &str) -> Result<bool> {
         self.with_read(|conn| {
-            let row: Option<(Option<String>, i64, i64)> = conn
+            let row: Option<(String, Option<String>, i64, i64)> = conn
                 .query_row(
-                    "SELECT thread_id, date, is_deleted FROM messages WHERE id = ?1",
+                    "SELECT account_id, thread_id, date, is_deleted FROM messages WHERE id = ?1",
                     params![message_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
-            let Some((thread_id, date, deleted)) = row else {
+            let Some((account_id, thread_id, date, deleted)) = row else {
                 return Ok(true);
             };
             if deleted != 0 {
@@ -638,11 +794,12 @@ impl Store {
             };
             Ok(conn
                 .prepare_cached(
-                    "SELECT 1 FROM messages WHERE thread_id = ?1 AND id <> ?2 AND is_deleted = 0
-                       AND is_draft = 0 AND date > ?3 AND lower(trim(from_address)) = lower(trim(?4))
+                    "SELECT 1 FROM messages WHERE thread_id = ?1 AND account_id = ?5 AND id <> ?2
+                       AND is_deleted = 0 AND is_draft = 0 AND date > ?3
+                       AND lower(trim(from_address)) = lower(trim(?4))
                      LIMIT 1",
                 )?
-                .exists(params![thread_id, message_id, date, address])?)
+                .exists(params![thread_id, message_id, date, address, account_id])?)
         })
     }
 
@@ -663,20 +820,29 @@ impl Store {
                 return Ok(Some(anchor.to_string()));
             }
         }
-        self.with_read(|conn| {
-            if let Some(thread_id) = &watch.thread_id {
-                let newest: Option<String> = conn
+        if let Some(thread_id) = &watch.thread_id {
+            let newest: Option<String> = self.with_read(|conn| {
+                Ok(conn
                     .query_row(
                         "SELECT id FROM messages WHERE thread_id = ?1 AND account_id = ?2
                            AND is_deleted = 0 AND is_draft = 0 ORDER BY date DESC LIMIT 1",
                         params![thread_id, watch.account_id],
                         |row| row.get(0),
                     )
-                    .optional()?;
-                if newest.is_some() {
-                    return Ok(newest);
-                }
+                    .optional()?)
+            })?;
+            if newest.is_some() {
+                return Ok(newest);
             }
+        }
+        self.sent_copy_for_watch(watch)
+    }
+
+    /// The account's sent copy of mail followed while sending: same
+    /// subject, to the people it waits for, sent around or after the
+    /// follow-up started. Newest first.
+    fn sent_copy_for_watch(&self, watch: &ThreadWatch) -> Result<Option<String>> {
+        self.with_read(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT m.id, m.subject, m.to_list, m.cc_list FROM messages m
                  JOIN accounts a ON a.id = m.account_id
@@ -822,20 +988,34 @@ impl Store {
         })
     }
 
-    /// Mark events as pushed (with `now`) or as in-app only.
-    pub fn set_agent_push_state(&self, ids: &[String], pushed: bool, now: i64) -> Result<()> {
+    /// Mark events still waiting for a desktop notification as pushed
+    /// (with `now`) or as in-app only. Events resolved or dismissed
+    /// meanwhile are left alone. Returns the ids that changed: only those
+    /// may be shown.
+    pub fn set_agent_push_state(
+        &self,
+        ids: &[String],
+        pushed: bool,
+        now: i64,
+    ) -> Result<Vec<String>> {
         self.with_write(|conn| {
             let mut stmt = conn.prepare_cached(
-                "UPDATE agent_events SET push_state = ?2, pushed_at = ?3 WHERE id = ?1",
+                "UPDATE agent_events SET push_state = ?2, pushed_at = ?3
+                 WHERE id = ?1 AND push_state = 'pending' AND dismissed_at IS NULL
+                   AND resolution_json IS NULL",
             )?;
+            let mut changed = Vec::new();
             for id in ids {
-                if pushed {
-                    stmt.execute(params![id, "pushed", now])?;
+                let rows = if pushed {
+                    stmt.execute(params![id, "pushed", now])?
                 } else {
-                    stmt.execute(params![id, "in_app", Option::<i64>::None])?;
+                    stmt.execute(params![id, "in_app", Option::<i64>::None])?
+                };
+                if rows == 1 {
+                    changed.push(id.clone());
                 }
             }
-            Ok(())
+            Ok(changed)
         })
     }
 
@@ -853,6 +1033,68 @@ impl Store {
                     row.get(0)
                 })?;
             Ok((count.clamp(0, u32::MAX as i64) as u32, last))
+        })
+    }
+
+    pub fn get_agent_event(&self, id: &str) -> Result<Option<AgentEvent>> {
+        self.with_read(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!("SELECT {EVENT_COLUMNS} FROM agent_events WHERE id = ?1"),
+                    params![id],
+                    row_to_event,
+                )
+                .optional()?)
+        })
+    }
+
+    /// Events of `kind` the user hasn't answered (nor dismissed), oldest
+    /// first; with `message_id`, only those about that message.
+    pub fn open_agent_events(
+        &self,
+        kind: &str,
+        message_id: Option<&str>,
+    ) -> Result<Vec<AgentEvent>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {EVENT_COLUMNS} FROM agent_events
+                 WHERE kind = ?1 AND resolution_json IS NULL AND dismissed_at IS NULL
+                   AND (?2 IS NULL OR message_id = ?2)
+                 ORDER BY created_at"
+            ))?;
+            let rows = stmt
+                .query_map(params![kind, message_id], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Events of `kind` the user answered with `action` (e.g.
+    /// `awaiting_reply` / `later`), oldest first.
+    pub fn agent_events_resolved_as(&self, kind: &str, action: &str) -> Result<Vec<AgentEvent>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {EVENT_COLUMNS} FROM agent_events
+                 WHERE kind = ?1 AND resolution_json IS NOT NULL AND dismissed_at IS NULL
+                   AND json_extract(resolution_json, '$.action') = ?2
+                 ORDER BY created_at"
+            ))?;
+            let rows = stmt
+                .query_map(params![kind, action], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    /// Replace an event's payload (e.g. a summary added later).
+    pub fn set_agent_event_payload(&self, id: &str, payload: &serde_json::Value) -> Result<bool> {
+        let json =
+            serde_json::to_string(payload).map_err(|e| PebbleError::Internal(e.to_string()))?;
+        self.with_write(|conn| {
+            Ok(conn.execute(
+                "UPDATE agent_events SET payload_json = ?2 WHERE id = ?1",
+                params![id, json],
+            )? == 1)
         })
     }
 
@@ -874,15 +1116,7 @@ impl Store {
             )?;
             Ok(())
         })?;
-        self.with_read(|conn| {
-            Ok(conn
-                .query_row(
-                    &format!("SELECT {EVENT_COLUMNS} FROM agent_events WHERE id = ?1"),
-                    params![id],
-                    row_to_event,
-                )
-                .optional()?)
-        })
+        self.get_agent_event(id)
     }
 
     pub fn prune_agent_events(&self, before: i64) -> Result<usize> {
@@ -1060,7 +1294,15 @@ mod tests {
 
         assert!(store.overdue_thread_watches(99).unwrap().is_empty());
         assert_eq!(store.overdue_thread_watches(100).unwrap().len(), 1);
-        store.mark_thread_watch_nudged(&second.id, 100).unwrap();
+        assert!(store
+            .claim_thread_watch_nudge(&second.id, 100, 100)
+            .unwrap());
+        assert!(
+            !store
+                .claim_thread_watch_nudge(&second.id, 100, 101)
+                .unwrap(),
+            "claimed once"
+        );
         assert!(
             store.overdue_thread_watches(200).unwrap().is_empty(),
             "nudged once"
@@ -1178,7 +1420,12 @@ mod tests {
         assert!(store.insert_agent_event(&event, 6).unwrap().is_none());
         assert!(store.agent_event_exists("awaiting:m1").unwrap());
         assert_eq!(store.count_unread_agent_events().unwrap(), 1);
-        store.mark_agent_events_read(7).unwrap();
+        assert_eq!(
+            store.mark_agent_events_read(4, 7).unwrap(),
+            0,
+            "newer than what the user saw"
+        );
+        store.mark_agent_events_read(5, 7).unwrap();
         assert_eq!(store.count_unread_agent_events().unwrap(), 0);
         assert_eq!(created.push_state, "in_app");
         let pushy = store
@@ -1193,9 +1440,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(store.pending_agent_pushes().unwrap().len(), 1);
-        store
-            .set_agent_push_state(std::slice::from_ref(&pushy.id), true, 100)
-            .unwrap();
+        assert_eq!(
+            store
+                .set_agent_push_state(std::slice::from_ref(&pushy.id), true, 100)
+                .unwrap(),
+            vec![pushy.id.clone()]
+        );
+        assert!(
+            store
+                .set_agent_push_state(std::slice::from_ref(&pushy.id), true, 101)
+                .unwrap()
+                .is_empty(),
+            "only pending events change"
+        );
         assert!(store.pending_agent_pushes().unwrap().is_empty());
         assert_eq!(store.agent_push_stats(50).unwrap(), (1, Some(100)));
         let resolved = store
@@ -1212,5 +1469,446 @@ mod tests {
         store.dismiss_agent_event(&created.id, 8).unwrap();
         assert!(store.list_agent_events(10, None).unwrap().is_empty());
         assert_eq!(store.prune_agent_events(6).unwrap(), 1);
+    }
+
+    fn account_with_inbox(store: &Store) {
+        use pebble_core::{Account, Folder, FolderRole, FolderType, ProviderType};
+        store
+            .insert_account(&Account {
+                id: "a".into(),
+                email: "me@example.com".into(),
+                display_name: "Me".into(),
+                color: None,
+                account_label: None,
+                provider_display_name: None,
+                provider: ProviderType::Imap,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        for (id, role) in [
+            ("inbox", FolderRole::Inbox),
+            ("archive", FolderRole::Archive),
+        ] {
+            store
+                .insert_folder(&Folder {
+                    id: id.into(),
+                    account_id: "a".into(),
+                    remote_id: id.into(),
+                    name: id.into(),
+                    folder_type: FolderType::Folder,
+                    role: Some(role),
+                    parent_id: None,
+                    color: None,
+                    is_system: true,
+                    sort_order: 0,
+                })
+                .unwrap();
+        }
+    }
+
+    fn put(store: &Store, m: Message) -> Message {
+        store.insert_message(&m, &["inbox".to_string()]).unwrap();
+        m
+    }
+
+    fn dated(mut m: Message, date: i64) -> Message {
+        m.date = date;
+        m
+    }
+
+    #[test]
+    fn a_reply_does_not_complete_its_own_follow_up() {
+        let store = Store::open_in_memory().unwrap();
+        account_with_inbox(&store);
+        let now = 1_000_000;
+        // Replying a minute after their mail arrived.
+        let theirs = put(
+            &store,
+            dated(
+                message("a", "dana@partner.example", "Plan", Some("t1")),
+                now - 60,
+            ),
+        );
+        let watch = store
+            .create_thread_watch_starting(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    thread_id: Some("t1".into()),
+                    subject: "Plan".into(),
+                    participants: vec!["dana@partner.example".into()],
+                    anchor_message_id: Some("send:job".into()),
+                    ..Default::default()
+                },
+                now,
+                WatchStart {
+                    after_date: Some(theirs.date),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!watch.matches(&theirs));
+        assert!(store.stored_replies_for_watch(&watch).unwrap().is_empty());
+        let answer = put(
+            &store,
+            dated(
+                message("a", "dana@partner.example", "Re: Plan", Some("t1")),
+                now + 30,
+            ),
+        );
+        assert!(watch.matches(&answer));
+        assert_eq!(
+            store.stored_replies_for_watch(&watch).unwrap()[0].id,
+            answer.id
+        );
+    }
+
+    #[test]
+    fn a_scheduled_send_counts_replies_from_the_send_time() {
+        let store = Store::open_in_memory().unwrap();
+        account_with_inbox(&store);
+        let now = 1_000_000;
+        let watch = store
+            .create_thread_watch_starting(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    thread_id: Some("t1".into()),
+                    subject: "Plan".into(),
+                    anchor_message_id: Some("send:job".into()),
+                    ..Default::default()
+                },
+                now,
+                WatchStart {
+                    sends_at: Some(now + 3_600),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(watch.created_at, now + 3_600);
+        put(
+            &store,
+            dated(
+                message("a", "dana@partner.example", "Re: Plan", Some("t1")),
+                now + 600,
+            ),
+        );
+        assert!(store.stored_replies_for_watch(&watch).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unthreaded_follow_up_takes_its_sent_copys_thread() {
+        let store = Store::open_in_memory().unwrap();
+        account_with_inbox(&store);
+        let now = 1_000_000;
+        let watch = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    subject: "Invoice".into(),
+                    participants: vec!["dana@partner.example".into()],
+                    anchor_message_id: Some("send:job".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        // Paused while the reply came; the sent copy synced with a thread.
+        store
+            .update_thread_watch(&watch.id, Some("paused"), None, now + 1)
+            .unwrap();
+        let mut sent = message("a", "me@example.com", "Invoice", Some("t-sent"));
+        sent.to_list = vec![EmailAddress {
+            name: None,
+            address: "dana@partner.example".into(),
+        }];
+        put(&store, dated(sent, now + 5));
+        // The reply comes from another address in the thread (no subject match).
+        let reply = put(
+            &store,
+            dated(
+                message("a", "billing@partner.example", "Paid", Some("t-sent")),
+                now + 100,
+            ),
+        );
+        let resumed = store
+            .update_thread_watch(&watch.id, Some("active"), None, now + 200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.stored_replies_for_watch(&resumed).unwrap()[0].id,
+            reply.id
+        );
+        assert_eq!(
+            store
+                .get_thread_watch(&watch.id)
+                .unwrap()
+                .unwrap()
+                .thread_id
+                .as_deref(),
+            Some("t-sent"),
+            "the thread is kept"
+        );
+
+        // Without a threaded sent copy: by subject and people.
+        let other = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    subject: "Quote".into(),
+                    participants: vec!["lee@shop.example".into()],
+                    anchor_message_id: Some("send:job2".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        let quote = put(
+            &store,
+            dated(
+                message("a", "lee@shop.example", "Re: Quote", None),
+                now + 50,
+            ),
+        );
+        assert_eq!(
+            store.stored_replies_for_watch(&other).unwrap()[0].id,
+            quote.id
+        );
+    }
+
+    #[test]
+    fn free_mail_domains_need_the_exact_sender() {
+        let store = Store::open_in_memory().unwrap();
+        let watch = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    subject: "Invoice".into(),
+                    participants: vec!["dana@gmail.com".into(), "kim@gmx.de".into()],
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert!(watch.matches(&message("a", "Dana@Gmail.com", "Re: Invoice", None)));
+        assert!(!watch.matches(&message("a", "stranger@gmail.com", "Re: Invoice", None)));
+        assert!(!watch.matches(&message("a", "someone@gmx.de", "Re: Invoice", None)));
+        assert!(is_shared_mail_domain("yahoo.co.jp"));
+        assert!(!is_shared_mail_domain("partner.example"));
+    }
+
+    #[test]
+    fn mail_that_left_the_inbox_or_was_answered_in_its_own_account_is_handled() {
+        let store = Store::open_in_memory().unwrap();
+        account_with_inbox(&store);
+        let ask = put(
+            &store,
+            dated(message("a", "ann@x.example", "Q", Some("t1")), 100),
+        );
+        assert!(!store.message_answered_or_gone(&ask.id).unwrap());
+        // The same thread id in another account doesn't answer it.
+        store
+            .insert_account(&pebble_core::Account {
+                id: "b".into(),
+                email: "me@other.example".into(),
+                display_name: "Me".into(),
+                color: None,
+                account_label: None,
+                provider_display_name: None,
+                provider: pebble_core::ProviderType::Imap,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .unwrap();
+        let twin = dated(message("b", "me@other.example", "Re: Q", Some("t1")), 200);
+        store.insert_message(&twin, &[]).unwrap();
+        assert!(!store.message_answered_or_gone(&ask.id).unwrap());
+        assert!(store
+            .awaiting_reply_candidates("a", "me@example.com", 0, 500, 10)
+            .unwrap()
+            .contains(&ask.id));
+        // Archived: no longer waiting.
+        store.move_message_to_folder(&ask.id, "archive").unwrap();
+        assert!(store.message_answered_or_gone(&ask.id).unwrap());
+    }
+
+    #[test]
+    fn deadline_changes_and_nudges_only_touch_open_watches() {
+        let store = Store::open_in_memory().unwrap();
+        let watch = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    thread_id: Some("t1".into()),
+                    subject: "Visa".into(),
+                    deadline: Some(100),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        // The user extended the deadline after the worker read it.
+        store
+            .update_thread_watch(&watch.id, None, Some(Some(500)), 50)
+            .unwrap();
+        assert!(!store.claim_thread_watch_nudge(&watch.id, 100, 101).unwrap());
+        // A reply completed it after the worker read it.
+        assert!(store.complete_thread_watch(&watch.id, "m", 60).unwrap());
+        assert!(!store.claim_thread_watch_nudge(&watch.id, 500, 501).unwrap());
+
+        let cancelled = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    thread_id: Some("t2".into()),
+                    subject: "Lease".into(),
+                    deadline: Some(100),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        store
+            .update_thread_watch(&cancelled.id, Some("cancelled"), None, 20)
+            .unwrap();
+        let after = store
+            .update_thread_watch(&cancelled.id, Some("active"), Some(Some(900)), 30)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (after.status.as_str(), after.deadline),
+            ("cancelled", Some(100))
+        );
+
+        assert_eq!(
+            store.prune_thread_watches(25).unwrap(),
+            1,
+            "the cancelled one"
+        );
+        assert_eq!(
+            store.prune_thread_watches(55).unwrap(),
+            0,
+            "the done one changed later"
+        );
+        assert!(store.get_thread_watch(&watch.id).unwrap().is_some());
+        assert!(store.get_thread_watch(&cancelled.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn thread_merges_move_follow_ups() {
+        let store = Store::open_in_memory().unwrap();
+        account_with_inbox(&store);
+        let m = put(
+            &store,
+            dated(message("a", "ann@x.example", "Q", Some("alias")), 5),
+        );
+        let watch = store
+            .create_thread_watch(
+                &NewThreadWatch {
+                    account_id: "a".into(),
+                    thread_id: Some("alias".into()),
+                    subject: "Q".into(),
+                    anchor_message_id: Some(m.id.clone()),
+                    ..Default::default()
+                },
+                10,
+            )
+            .unwrap();
+        store
+            .merge_thread_aliases("a", &[("root".into(), vec!["alias".into()])])
+            .unwrap();
+        assert_eq!(
+            store
+                .get_thread_watch(&watch.id)
+                .unwrap()
+                .unwrap()
+                .thread_id
+                .as_deref(),
+            Some("root")
+        );
+        store
+            .assign_thread_ids("a", &[(m.id.clone(), "other".into())])
+            .unwrap();
+        assert_eq!(
+            store
+                .get_thread_watch(&watch.id)
+                .unwrap()
+                .unwrap()
+                .thread_id
+                .as_deref(),
+            Some("other")
+        );
+    }
+
+    #[test]
+    fn events_are_found_by_id_kind_and_answer() {
+        let store = Store::open_in_memory().unwrap();
+        let new = |key: &str, kind: &str, message: &str| NewAgentEvent {
+            kind: kind.into(),
+            dedupe_key: key.into(),
+            message_id: Some(message.into()),
+            push: true,
+            ..Default::default()
+        };
+        let first = store
+            .insert_agent_event(&new("k1", "awaiting_reply", "m1"), 1)
+            .unwrap()
+            .unwrap();
+        // Far more than any fixed window of recent events.
+        for i in 0..600 {
+            store
+                .insert_agent_event(&new(&format!("b{i}"), "briefing", "x"), 2 + i)
+                .unwrap();
+        }
+        store
+            .insert_agent_event(&new("k2", "awaiting_reply", "m2"), 1_000)
+            .unwrap();
+        assert_eq!(
+            store.get_agent_event(&first.id).unwrap().unwrap().id,
+            first.id
+        );
+        assert_eq!(
+            store
+                .open_agent_events("awaiting_reply", None)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            store
+                .open_agent_events("awaiting_reply", Some("m2"))
+                .unwrap()
+                .len(),
+            1
+        );
+        store
+            .resolve_agent_event(&first.id, &serde_json::json!({"action": "later"}), 5)
+            .unwrap();
+        assert_eq!(
+            store
+                .open_agent_events("awaiting_reply", None)
+                .unwrap()
+                .len(),
+            1
+        );
+        let later = store
+            .agent_events_resolved_as("awaiting_reply", "later")
+            .unwrap();
+        assert_eq!(later[0].id, first.id);
+        // Resolved meanwhile: delivery must not push it.
+        assert!(store
+            .set_agent_push_state(std::slice::from_ref(&first.id), true, 9)
+            .unwrap()
+            .is_empty());
+        // Dismissed events stop waiting for a push.
+        let k2 = store
+            .open_agent_events("awaiting_reply", None)
+            .unwrap()
+            .remove(0);
+        store.dismiss_agent_event(&k2.id, 9).unwrap();
+        assert!(store
+            .pending_agent_pushes()
+            .unwrap()
+            .iter()
+            .all(|e| e.id != k2.id));
     }
 }

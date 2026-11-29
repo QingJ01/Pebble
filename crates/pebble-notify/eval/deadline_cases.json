@@ -266,6 +266,34 @@
    "subject": "",
    "body": "后天中午之前给我",
    "expected": "2026-12-04 12:00"
+  },
+  {
+   "id": "d039",
+   "lang": "en",
+   "subject": "Report",
+   "body": "Please send the report by tomorrow 07:30, before the standup.",
+   "expected": "2026-12-03 07:30"
+  },
+  {
+   "id": "d040",
+   "lang": "en",
+   "subject": "",
+   "body": "Final slides by Friday 06:00 so I can print them.",
+   "expected": "2026-12-04 06:00"
+  },
+  {
+   "id": "d041",
+   "lang": "zh",
+   "subject": "材料",
+   "body": "明天3点前提交材料",
+   "expected": "2026-12-03 15:00"
+  },
+  {
+   "id": "d042",
+   "lang": "zh",
+   "subject": "",
+   "body": "请在大后天之前确认",
+   "expected": "2026-12-05 18:00"
   }
  ]
 }

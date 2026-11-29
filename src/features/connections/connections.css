@@ -54,3 +54,13 @@
 .connections-client__edit {
   padding: 0 var(--space-3) var(--space-3);
 }
+
+.connections-pair__origin {
+  margin: var(--space-2) 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}

@@ -48,7 +48,7 @@ export interface AgentEvent {
   resolution: AgentResolution | null;
 }
 
-export type AgentAction = "wait" | "stop" | "later" | "no_reply" | "done" | "not_deadline";
+export type AgentAction = "wait" | "stop" | "later" | "no_reply" | "done" | "not_deadline" | "opened" | "dismissed";
 
 export interface AgentResolution {
   action: AgentAction | "answered" | "expired";
@@ -74,6 +74,8 @@ export interface CreateWatchInput {
   participants?: string[];
   deadline?: number | null;
   anchor?: string;
+  /** When the mail goes out (a scheduled send), in seconds; replies count from then. */
+  startsAt?: number | null;
 }
 
 export const createThreadWatch = (input: CreateWatchInput) =>
@@ -84,6 +86,7 @@ export const createThreadWatch = (input: CreateWatchInput) =>
     participants: input.participants ?? null,
     deadline: input.deadline ?? null,
     anchor: input.anchor ?? null,
+    startsAt: input.startsAt ?? null,
   });
 export const listThreadWatches = () => invoke<ThreadWatch[]>("list_thread_watches");
 export const getThreadWatchFor = (accountId: string, threadId: string) =>
@@ -101,7 +104,8 @@ export const updateThreadWatch = (
 export const cancelSendFollowUp = (anchor: string) => invoke<number>("cancel_send_follow_up", { anchor });
 export const listAgentEvents = (limit = 100) => invoke<AgentEvent[]>("list_agent_events", { limit, before: null });
 export const countUnreadAgentEvents = () => invoke<number>("count_unread_agent_events");
-export const markAgentEventsRead = () => invoke<number>("mark_agent_events_read");
+/** Mark events up to `upTo` (the newest `createdAt` the user saw) as read. */
+export const markAgentEventsRead = (upTo: number) => invoke<number>("mark_agent_events_read", { upTo });
 export const dismissAgentEvent = (id: string) => invoke<void>("dismiss_agent_event", { id });
 export const resolveAgentEvent = (id: string, action: AgentAction, days?: number) =>
   invoke<AgentEvent | null>("resolve_agent_event", { id, action, days: days ?? null });

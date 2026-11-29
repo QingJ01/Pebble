@@ -44,6 +44,9 @@ export default function SenderNotifyAction({ accountId, address }: { accountId: 
       ? t("notify.senderIsMuted", "Muted: never notifies")
       : t("notify.senderMenu", "Notifications for this sender");
 
+  // Write at the scope of the entry that applies now (an account entry beats
+  // a global one, so a global write would change nothing); else globally.
+  const scope = current?.account_id || null;
   const fail = () => addToast({ message: t("notify.saveFailed", "Couldn't save notification settings"), type: "error" });
   const items: ContextMenuItem[] = [
     {
@@ -51,14 +54,14 @@ export default function SenderNotifyAction({ accountId, address }: { accountId: 
       label: t("notify.makeVip", "Always notify (VIP)"),
       icon: <Star size={14} />,
       disabled: current?.kind === "vip" && current.pattern === normalized,
-      onSelect: () => set.mutate({ accountId: null, pattern: normalized, kind: "vip" }, { onError: fail }),
+      onSelect: () => set.mutate({ accountId: scope, pattern: normalized, kind: "vip" }, { onError: fail }),
     },
     {
       id: "mute",
       label: t("notify.mute", "Mute this sender"),
       icon: <BellOff size={14} />,
       disabled: current?.kind === "mute" && current.pattern === normalized,
-      onSelect: () => set.mutate({ accountId: null, pattern: normalized, kind: "mute" }, { onError: fail }),
+      onSelect: () => set.mutate({ accountId: scope, pattern: normalized, kind: "mute" }, { onError: fail }),
     },
   ];
   if (current) {

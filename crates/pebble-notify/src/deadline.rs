@@ -73,12 +73,12 @@ fn zh_pattern() -> &'static Regex {
         (?P<when>
             (?P<iso>(?:\d{4})[-/.年]\d{1,2}[-/.月]\d{1,2}[日号]?)
           | (?P<md>\d{1,2})月(?P<mdd>\d{1,2})[日号]
-          | (?P<rel>今天|今日|今晚|明天|明日|明早|后天)
+          | (?P<rel>今天|今日|今晚|明天|明日|明早|大后天|后天)
           | (?P<wk>(?P<wkp>本|这|下)?(?:个)?(?:周|星期|礼拜)(?P<wkd>[一二三四五六日天]))
           | (?P<eom>月底|本月底)
           | (?P<eow>本周|这周)
         )
-        (?:\s*(?P<part>上午|中午|下午|晚上|傍晚|下班|早上))?
+        (?:\s*(?P<part>上午|中午|下午|晚上|傍晚|下班|早上|早晨|凌晨))?
         (?:\s*(?P<hour>\d{1,2})\s*(?:[点时:：])\s*(?P<minute>\d{1,2}|半)?\s*(?:分)?)?
         (?P<after>\s*(?:之前|以前|前|为止|截止|截至))?
         (?P<follow>\S)?",
@@ -178,6 +178,13 @@ fn group<'t>(caps: &Captures<'t>, name: &str) -> Option<&'t str> {
     caps.name(name).map(|m| m.as_str())
 }
 
+/// An hour 1–7 written without a leading zero and without am/pm or a time
+/// of day ("by Friday 5:00", "明天3点前") means the afternoon: deadlines
+/// in the small hours are rare, and a reminder at 3 a.m. is useless.
+fn bare_afternoon_hour(written: &str, hour: u32) -> bool {
+    (1..=7).contains(&hour) && !written.trim().starts_with('0')
+}
+
 fn en_time(caps: &Captures) -> Option<(u32, u32)> {
     if group(caps, "noon").is_some() {
         return Some((12, 0));
@@ -191,15 +198,15 @@ fn en_time(caps: &Captures) -> Option<(u32, u32)> {
         };
         return (h < 24 && m < 60).then_some((h, m));
     }
-    let raw_hour = group(caps, "h24")?;
-    let h = raw_hour.parse::<u32>().ok()?;
+    let hour = group(caps, "h24")?;
+    let h = hour.parse::<u32>().ok()?;
     let m = group(caps, "m24")?.parse::<u32>().ok()?;
     if h == 24 && m == 0 {
         return Some((23, 59));
     }
-    // "by Friday 5:00": nobody means 5 a.m. A zero-padded hour ("07:00")
-    // is a 24-hour clock and means what it says.
-    let h = if (1..=7).contains(&h) && !raw_hour.starts_with('0') {
+    // "by Friday 5:00": nobody means 5 a.m. "07:30" with a leading zero is
+    // written as a 24-hour time and means the morning.
+    let h = if bare_afternoon_hour(hour, h) {
         h + 12
     } else {
         h
@@ -243,12 +250,14 @@ fn en_match(caps: &Captures, received: NaiveDateTime) -> Option<(NaiveDateTime, 
 
 fn zh_time(caps: &Captures) -> Option<(u32, u32)> {
     let part = group(caps, "part");
-    let Some(hour) = group(caps, "hour").and_then(|h| h.parse::<u32>().ok()) else {
+    let written = group(caps, "hour");
+    let Some(hour) = written.and_then(|h| h.parse::<u32>().ok()) else {
         return match part {
             Some("中午") => Some((12, 0)),
             Some("下班") | Some("傍晚") => Some(END_OF_DAY),
             Some("晚上") => Some((21, 0)),
-            Some("上午") | Some("早上") => Some((11, 0)),
+            Some("上午") | Some("早上") | Some("早晨") => Some((11, 0)),
+            Some("凌晨") => Some((6, 0)),
             Some("下午") => Some((17, 0)),
             _ => None,
         };
@@ -258,8 +267,12 @@ fn zh_time(caps: &Captures) -> Option<(u32, u32)> {
         Some(m) => m.parse().ok()?,
         None => 0,
     };
-    // "今晚8点" is 20:00.
-    let part = part.or_else(|| (group(caps, "rel") == Some("今晚")).then_some("晚上"));
+    // "今晚8点" is 20:00, "明早7点" is 07:00.
+    let part = part.or_else(|| match group(caps, "rel") {
+        Some("今晚") => Some("晚上"),
+        Some("明早") => Some("早上"),
+        _ => None,
+    });
     // 晚上12点 and 24点 are the end of the day, not noon or invalid.
     if hour == 24 || (hour == 12 && matches!(part, Some("晚上"))) {
         return Some((23, 59));
@@ -267,6 +280,8 @@ fn zh_time(caps: &Captures) -> Option<(u32, u32)> {
     let hour = match part {
         Some("下午" | "晚上" | "傍晚") if hour < 12 => hour + 12,
         Some("中午") if hour < 6 => hour + 12,
+        // "明天3点前" without 上午/下午 means 15:00, like "by Friday 3:00".
+        None if bare_afternoon_hour(written.unwrap_or_default(), hour) => hour + 12,
         _ => hour,
     };
     (hour < 24 && minute < 60).then_some((hour, minute))
@@ -288,6 +303,7 @@ fn zh_match(caps: &Captures, received: NaiveDateTime) -> Option<(NaiveDateTime, 
             "今天" | "今日" => today,
             "今晚" => return Some(at(today, time.or(Some((23, 0))))).map(|(d, _)| (d, false)),
             "明天" | "明日" | "明早" => today + Duration::days(1),
+            "大后天" => today + Duration::days(3),
             _ => today + Duration::days(2),
         }
     } else if group(caps, "wk").is_some() {
@@ -507,6 +523,52 @@ mod tests {
         assert_eq!(
             due("", "请在12月8号中午12点半前确认").as_deref(),
             Some("2026-12-08 12:30")
+        );
+    }
+
+    #[test]
+    fn bare_hours_mean_the_afternoon_unless_written_as_morning() {
+        assert_eq!(
+            due("", "明天3点前提交").as_deref(),
+            Some("2026-12-03 15:00")
+        );
+        assert_eq!(due("", "明天3:30前").as_deref(), Some("2026-12-03 15:30"));
+        assert_eq!(
+            due("", "明天凌晨3点前").as_deref(),
+            Some("2026-12-03 03:00")
+        );
+        assert_eq!(
+            due("", "明天上午9点前").as_deref(),
+            Some("2026-12-03 09:00")
+        );
+        assert_eq!(
+            due("", "明天早上7点前").as_deref(),
+            Some("2026-12-03 07:00")
+        );
+        assert_eq!(due("", "明早7点前").as_deref(), Some("2026-12-03 07:00"));
+        assert_eq!(due("", "明天03点前").as_deref(), Some("2026-12-03 03:00"));
+        assert_eq!(due("", "明天10点前").as_deref(), Some("2026-12-03 10:00"));
+        assert_eq!(
+            due("", "by tomorrow 07:30").as_deref(),
+            Some("2026-12-03 07:30")
+        );
+        assert_eq!(
+            due("", "by Friday 06:00").as_deref(),
+            Some("2026-12-04 06:00")
+        );
+        assert_eq!(
+            due("", "by Friday 6:00").as_deref(),
+            Some("2026-12-04 18:00")
+        );
+    }
+
+    #[test]
+    fn three_days_from_now_is_not_two() {
+        assert_eq!(due("", "大后天之前").as_deref(), Some("2026-12-05 18:00"));
+        assert_eq!(due("", "后天之前").as_deref(), Some("2026-12-04 18:00"));
+        assert_eq!(
+            due("", "请大后天下午2点前提交").as_deref(),
+            Some("2026-12-05 14:00")
         );
     }
 

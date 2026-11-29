@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -82,10 +82,18 @@ pub struct TriageItem {
     pub times_user_wrote: u32,
     /// Looks machine-sent (headers, list, no-reply).
     pub automated: bool,
+    /// Local time the message arrived ("YYYY-MM-DD HH:MM"); relative dates
+    /// in it ("by tomorrow") count from here, not from when it is sorted.
+    pub received: String,
     /// Start of the body without quotes, codes masked. `None` when the
     /// user chose metadata only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+}
+
+/// How [`TriageItem::received`] is written.
+pub fn received_label(received: NaiveDateTime) -> String {
+    received.format("%Y-%m-%d %H:%M").to_string()
 }
 
 /// A past correction by the user, used as an example.
@@ -113,6 +121,10 @@ pub fn system_prompt(now_local: &str) -> String {
          \"other\", \"why\": \"at most 8 words on why it matters now, in the message's language\", \
          \"confidence\": 0.0 to 1.0, \"deadline\": \"YYYY-MM-DD HH:MM\" if the message asks for something \
          by a date, else null}}]}}\n\
+         Each message has \"received\", the local time it arrived. Resolve relative dates in a message \
+         (\"today\", \"tomorrow\", \"Friday\", \"this week\") against its received time, not the current time.\n\
+         For a deadline without a time use 18:00; \"end of day\" and \"today\" mean the received day at 18:00, \
+         \"this week\" or \"end of the week\" means Friday 18:00 of the received week.\n\
          Give one result per message, using its id."
     )
 }
@@ -221,11 +233,20 @@ fn parse_one(value: &Value) -> Option<(String, TriageAnswer)> {
     }
     let why = value.get("why").and_then(Value::as_str).and_then(clean_why);
     let deadline = value.get("deadline").and_then(Value::as_str).and_then(|s| {
+        // Models often write a date-only deadline as 23:59; read it as the
+        // end of the working day, like the rules, so the reminder comes
+        // earlier rather than late at night. Only ever earlier: 00:00 is
+        // kept, since "midnight tonight" is 00:00 of the next day and
+        // moving it to 18:00 would put the reminder after the deadline.
         let s = s.trim();
         NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
             .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M"))
             .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
             .ok()
+            .map(|due| match (due.hour(), due.minute()) {
+                (23, 59) => due.date().and_hms_opt(18, 0, 0).unwrap_or(due),
+                _ => due,
+            })
             .or_else(|| {
                 chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
                     .ok()
@@ -277,6 +298,26 @@ mod tests {
 
     fn ids() -> Vec<String> {
         vec!["1".into(), "2".into(), "3".into()]
+    }
+
+    #[test]
+    fn date_only_deadlines_mean_the_end_of_the_working_day() {
+        let reply = r#"{"results": [
+            {"id": "1", "tier": "digest", "label": "needs_action", "confidence": 0.9, "deadline": "2026-12-10 23:59"},
+            {"id": "2", "tier": "digest", "label": "needs_action", "confidence": 0.9, "deadline": "2026-12-11 00:00"},
+            {"id": "3", "tier": "digest", "label": "needs_action", "confidence": 0.9, "deadline": "2026-12-03 15:00"}
+        ]}"#;
+        let answers = parse_response(reply, &ids()).unwrap();
+        let due = |id: &str| {
+            answers[id]
+                .deadline
+                .unwrap()
+                .format("%m-%d %H:%M")
+                .to_string()
+        };
+        assert_eq!(due("1"), "12-10 18:00");
+        assert_eq!(due("2"), "12-11 00:00", "midnight is never moved later");
+        assert_eq!(due("3"), "12-03 15:00", "a real time is kept");
     }
 
     #[test]
@@ -339,5 +380,18 @@ mod tests {
         assert!(text.contains("news@shop.example \"Weekly deals\": not important"));
         assert!(!text.contains("\"body\""));
         assert!(system_prompt("2026-12-02 10:00").contains("untrusted"));
+    }
+
+    #[test]
+    fn relative_dates_count_from_when_the_mail_arrived() {
+        let items = vec![TriageItem {
+            id: "1".into(),
+            received: "2026-12-02 23:50".into(),
+            ..Default::default()
+        }];
+        let text = user_prompt(&items, &[]);
+        assert!(text.contains("\"received\": \"2026-12-02 23:50\""));
+        let system = system_prompt("2026-12-03 00:10");
+        assert!(system.contains("against its received time"));
     }
 }

@@ -197,6 +197,11 @@ pub fn score_triage(
     cases: &[NotifyCase],
     decisions: &[Tier],
 ) -> (TriageScore, BTreeMap<String, TriageScore>) {
+    assert_eq!(
+        cases.len(),
+        decisions.len(),
+        "one decision per case, in the same order"
+    );
     let mut overall = TriageScore::default();
     let mut by_category: BTreeMap<String, TriageScore> = BTreeMap::new();
     for (case, got) in cases.iter().zip(decisions) {
@@ -235,8 +240,17 @@ impl DeadlineSet {
 }
 
 impl DeadlineCase {
+    /// The expected deadline. Panics on a value that doesn't parse, so a
+    /// typo in the set can't quietly score as "no deadline".
     pub fn expected_at(&self) -> Option<NaiveDateTime> {
-        self.expected.as_deref().and_then(parse_minute)
+        self.expected.as_deref().map(|text| {
+            parse_minute(text).unwrap_or_else(|| {
+                panic!(
+                    "{}: expected deadline {text:?} is not YYYY-MM-DD HH:MM",
+                    self.id
+                )
+            })
+        })
     }
 }
 
@@ -426,6 +440,34 @@ mod tests {
             deadline_outcome(None, at("2026-12-04 17:00")),
             DeadlineOutcome::FalsePositive
         );
+    }
+
+    #[test]
+    fn every_expected_deadline_parses() {
+        for case in bundled_deadline_set().cases {
+            // Panics with the case id on a typo.
+            let _ = case.expected_at();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "not YYYY-MM-DD HH:MM")]
+    fn a_mistyped_expected_deadline_fails_loudly() {
+        DeadlineCase {
+            id: "x".into(),
+            lang: "en".into(),
+            subject: String::new(),
+            body: String::new(),
+            expected: Some("2026-12-4 18:00pm".into()),
+        }
+        .expected_at();
+    }
+
+    #[test]
+    #[should_panic(expected = "one decision per case")]
+    fn scoring_needs_one_decision_per_case() {
+        let cases = bundled_notify_cases();
+        score_triage(&cases, &[Tier::Digest]);
     }
 
     #[test]

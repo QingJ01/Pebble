@@ -1,6 +1,7 @@
 //! The MCP side: JSON-RPC over stdio (one message per line), pairing and
 //! forwarding tool calls to Pebble.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ const PAIR_WAIT: Duration = Duration::from_secs(180);
 /// to approve and try again (MCP clients time out tool calls).
 const CALL_WAITS_FOR_PAIRING: Duration = Duration::from_secs(45);
 const CALL_WAIT: Duration = Duration::from_secs(60);
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Pairing {
@@ -31,6 +33,8 @@ enum Pairing {
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
+    /// The result as an object, for clients that read structured content.
+    pub structured: Option<Value>,
 }
 
 impl ToolOutcome {
@@ -38,6 +42,7 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: true,
+            structured: None,
         }
     }
 }
@@ -52,6 +57,17 @@ pub struct Bridge<C, T> {
 }
 
 const NOT_RUNNING: &str = "Pebble isn't reachable. Open Pebble and turn on Settings → Connections → \"Let MCP clients use Pebble\", then try again.";
+
+/// What to tell the client when Pebble can't be reached. A refused
+/// same-user check is said as such; other errors (which may name the
+/// endpoint) are not passed on.
+fn unreachable_message(error: String) -> String {
+    if error.starts_with(crate::local::UNTRUSTED) {
+        error
+    } else {
+        NOT_RUNNING.to_string()
+    }
+}
 
 impl<C: Connector + 'static, T: TokenStore + 'static> Bridge<C, T> {
     pub fn new(connector: C, tokens: T) -> Arc<Self> {
@@ -103,13 +119,18 @@ impl<C: Connector + 'static, T: TokenStore + 'static> Bridge<C, T> {
                 Ok(response) if response.ok => match response.token {
                     Some(token) => {
                         bridge.tokens.set(&client, &token);
-                        // A keychain that refused the token: pair again next
-                        // time instead of getting stuck.
+                        // Storage that refused the token: pair again next
+                        // time instead of getting stuck. Pebble revokes a
+                        // pairing that is never confirmed.
                         if bridge.tokens.get(&client).as_deref() == Some(token.as_str()) {
+                            let _ = bridge
+                                .connector
+                                .send(&BridgeRequest::Confirm { token }, CONFIRM_WAIT)
+                                .await;
                             Pairing::Approved
                         } else {
                             Pairing::Failed(
-                                "Pebble approved the connection, but the system keychain refused to store it. Try again.".into(),
+                                "Pebble approved the connection, but it couldn't be stored on this computer (keychain or private file). Try again.".into(),
                             )
                         }
                     }
@@ -122,7 +143,7 @@ impl<C: Connector + 'static, T: TokenStore + 'static> Bridge<C, T> {
                     Pairing::Denied
                 }
                 Ok(response) => Pairing::Failed(response.error.unwrap_or_default()),
-                Err(_) => Pairing::Failed(NOT_RUNNING.into()),
+                Err(e) => Pairing::Failed(unreachable_message(e)),
             };
             let _ = tx.send(Some(outcome));
         });
@@ -189,12 +210,19 @@ impl<C: Connector + 'static, T: TokenStore + 'static> Bridge<C, T> {
             args,
         };
         match self.connector.send(&request, CALL_WAIT).await {
-            Err(_) => ToolOutcome::error(NOT_RUNNING),
-            Ok(response) if response.ok => ToolOutcome {
-                text: serde_json::to_string_pretty(&response.result.unwrap_or(Value::Null))
-                    .unwrap_or_default(),
-                is_error: false,
-            },
+            Err(e) => ToolOutcome::error(unreachable_message(e)),
+            Ok(response) if response.ok => {
+                let result = response.result.unwrap_or(Value::Null);
+                ToolOutcome {
+                    text: serde_json::to_string_pretty(&result).unwrap_or_default(),
+                    is_error: false,
+                    structured: Some(if result.is_object() {
+                        result
+                    } else {
+                        json!({ "result": result })
+                    }),
+                }
+            }
             Ok(response) if response.code == Some(ErrorCode::Unauthorized) => {
                 // Revoked (or a stale token): forget it and ask again.
                 self.tokens.delete(&self.client());
@@ -259,24 +287,35 @@ pub async fn handle<C: Connector + 'static, T: TokenStore + 'static>(
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(rpc_error(&id, -32602, "missing tool name"));
             };
+            // MCP: an unknown tool is a protocol error (-32602), not a
+            // tool error.
+            let known = crate::tool_definitions()
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
+            if !known {
+                return Some(rpc_error(&id, -32602, &format!("Unknown tool: {name}")));
+            }
             let args = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let outcome = bridge.call(name, args).await;
-            rpc_result(
-                &id,
-                json!({
-                    "content": [{"type": "text", "text": outcome.text}],
-                    "isError": outcome.is_error,
-                }),
-            )
+            let mut result = json!({
+                "content": [{"type": "text", "text": outcome.text}],
+                "isError": outcome.is_error,
+            });
+            if let Some(structured) = outcome.structured {
+                result["structuredContent"] = structured;
+            }
+            rpc_result(&id, result)
         }
         "resources/list" => rpc_result(&id, json!({"resources": []})),
         "prompts/list" => rpc_result(&id, json!({"prompts": []})),
         _ => rpc_error(&id, -32601, "method not found"),
     })
 }
+
+type InFlight = Arc<Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>>;
 
 /// Serve MCP over the given streams until the input closes.
 pub async fn run_stdio<C, T, R, W>(
@@ -291,6 +330,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let mut next_seq: u64 = 0;
     let writer = tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
             let mut line = message.to_string();
@@ -300,6 +340,12 @@ where
             }
         }
     });
+    // Requests in flight by JSON-RPC id, so `notifications/cancelled` can
+    // stop one (its answer is then never sent, as the spec asks). A
+    // request is registered before its task can finish, and removes itself
+    // (under the lock) right before answering, so a cancellation either
+    // stops it or comes too late and is ignored.
+    let in_flight: InFlight = Arc::new(Mutex::new(HashMap::new()));
     let mut lines = BufReader::new(input).lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
@@ -312,14 +358,65 @@ where
                 continue;
             }
         };
+        if message.is_array() {
+            // Batches (allowed by 2025-03-26 only) aren't supported; say so
+            // rather than leave the client waiting.
+            let _ = tx.send(rpc_error(
+                &Value::Null,
+                -32600,
+                "JSON-RPC batches aren't supported; send one message per line",
+            ));
+            continue;
+        }
+        if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+            if let Some(id) = message.pointer("/params/requestId") {
+                let key = id.to_string();
+                if let Some((_, task)) = in_flight.lock().ok().and_then(|mut m| m.remove(&key)) {
+                    task.abort();
+                }
+            }
+            continue;
+        }
         // Calls may wait (pairing); answer others meanwhile.
+        let key = message.get("id").map(Value::to_string);
         let bridge = Arc::clone(&bridge);
         let tx = tx.clone();
-        tokio::spawn(async move {
-            if let Some(answer) = handle(&bridge, message).await {
-                let _ = tx.send(answer);
+        let registry = Arc::clone(&in_flight);
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel::<Option<u64>>();
+        let done_key = key.clone();
+        let task = tokio::spawn(async move {
+            // Wait until registered (`Some(seq)`), or told it isn't.
+            let seq = go_rx.await.ok().flatten();
+            let answer = handle(&bridge, message).await;
+            let Some(answer) = answer else { return };
+            match (&done_key, seq) {
+                (Some(key), Some(seq)) => {
+                    let Ok(mut map) = registry.lock() else { return };
+                    if map.get(key).is_some_and(|(s, _)| *s == seq) {
+                        map.remove(key);
+                        let _ = tx.send(answer);
+                    }
+                    // Otherwise it was cancelled: no answer.
+                }
+                _ => {
+                    let _ = tx.send(answer);
+                }
             }
         });
+        next_seq += 1;
+        let registered = match key {
+            Some(key) => match in_flight.lock() {
+                // A second request reusing an id still in flight isn't
+                // cancellable, but is answered.
+                Ok(mut map) if !map.contains_key(&key) => {
+                    map.insert(key, (next_seq, task.abort_handle()));
+                    Some(next_seq)
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        let _ = go_tx.send(registered);
     }
     drop(tx);
     // Let calls in flight finish writing.
