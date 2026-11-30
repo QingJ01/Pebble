@@ -141,8 +141,21 @@ describe("Move To", () => {
     const search=screen.getByRole("combobox",{name:"Destination"});fireEvent.change(search,{target:{value:"RGE"}});
     const opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["target"]);expect(opts[0].getAttribute("aria-selected")).toBe("true");expect(opts[0].querySelector("strong")?.textContent).toBe("rge");
     fireEvent.change(search,{target:{value:"zzz"}});expect(screen.getByText("No folders match")).toBeTruthy();
-    fireEvent.change(search,{target:{value:"t"}});fireEvent.submit(search);
+    fireEvent.change(search,{target:{value:"t"}});
+    fireEvent.keyDown(search,{key:"Enter",isComposing:true});expect(moveMailMessages).not.toHaveBeenCalled();
+    fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","target"));
+  });
+  it("highlights nothing on open, so Enter moves nothing until the user types or presses an arrow", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,keep]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
+    const search=screen.getByRole("combobox",{name:"Destination"});
+    expect(screen.getAllByRole("option").some((o)=>o.getAttribute("aria-selected")==="true")).toBe(false);expect(search.getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(search,{key:"Enter"});expect(moveMailMessages).not.toHaveBeenCalled();
+    fireEvent.keyDown(search,{key:"ArrowDown"});const highlighted=screen.getAllByRole("option").find((o)=>o.getAttribute("aria-selected")==="true");
+    expect(highlighted?.getAttribute("aria-disabled")).toBe("false");
+    fireEvent.keyDown(search,{key:"Enter"});
+    await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source",highlighted?.textContent));
   });
   it("does not invoke a move for drafts or mixed accounts", () => {
     const {rerender}=mount(<MoveToButton messages={[{...messages[0],is_draft:true}]}/>);expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);

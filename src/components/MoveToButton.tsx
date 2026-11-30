@@ -88,9 +88,11 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const blocked = busy || loading || !!hasError || !!result || !!unsupportedSource || (needsSource && !sourceId);
   const targetDisabled = (folder: typeof folders[number]) => blocked || ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
   const usable = (i: number) => !!destinations[i] && !targetDisabled(destinations[i].folder);
-  const activeIndex = usable(active) ? active : destinations.findIndex(({folder}) => !targetDisabled(folder));
+  // Nothing is highlighted until the user types, presses ↑/↓ or points, so a stray Enter on open moves nothing.
+  const activeIndex = usable(active) ? active : query ? destinations.findIndex(({folder}) => !targetDisabled(folder)) : -1;
   const step = (dir: 1 | -1) => {
-    for (let i = activeIndex + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActive(i);
+    const from = activeIndex < 0 ? (dir === 1 ? -1 : destinations.length) : activeIndex;
+    for (let i = from + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActive(i);
   };
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)?.scrollIntoView?.({block:"nearest"});
@@ -110,11 +112,13 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
     finally {setBusy(false);}
   };
   const bold = (text: string) => {
-    const i = query ? text.toLowerCase().indexOf(query) : -1;
+    const lower = text.toLowerCase();
+    // Lowercasing can change length (e.g. "İ"); then the index would not fit the original text.
+    const i = query && lower.length === text.length ? lower.indexOf(query) : -1;
     return i < 0 ? text : <>{text.slice(0,i)}<strong>{text.slice(i,i + query.length)}</strong>{text.slice(i + query.length)}</>;
   };
   return <FolderModal open={open} title={t("folderManagement.moveTo", "Move to folder")} busy={busy} onClose={onClose}>
-    <form onSubmit={(e) => {e.preventDefault();if (activeIndex >= 0) void move(destinations[activeIndex].folder);}}>
+    <form onSubmit={(e) => e.preventDefault()}>
       {context?.provider === "pop3" && <p>{t("folderManagement.pop3Local", "POP3 folders and moves are stored on this device only.")}</p>}
       {needsSource && <label>{t("folderManagement.source", "Source folder")}<select className="select" disabled={busy || !!result} value={sourceId} onChange={(e) => setSource(e.target.value)}>
         <option value="">{t("folderManagement.chooseSource", "Choose the label to remove")}</option>
@@ -123,7 +127,14 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
       <label>{t("folderManagement.destination", "Destination")}<input className="input" type="search" autoFocus autoComplete="off" placeholder={t("folderManagement.filterFolders", "Search folders")}
         role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls={listId} aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
         disabled={busy || !!result} value={filter} onChange={(e) => {setFilter(e.target.value);setActive(-1);}}
-        onKeyDown={(e) => {if (e.key === "ArrowDown" || e.key === "ArrowUp") {e.preventDefault();step(e.key === "ArrowDown" ? 1 : -1);}}}/></label>
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {e.preventDefault();step(e.key === "ArrowDown" ? 1 : -1);return;}
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          // Enter that confirms an IME candidate (Pinyin, Kana…) must not move mail; 229 covers WebKit.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (activeIndex >= 0) void move(destinations[activeIndex].folder);
+        }}/></label>
       <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker">
         {destinations.map(({folder,path},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
           className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActive(i);}} onClick={() => void move(folder)}>
