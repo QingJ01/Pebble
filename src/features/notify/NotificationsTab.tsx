@@ -414,7 +414,7 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
           checked={!!prefs.cardSummary && !!model?.configured}
           disabled={!model?.configured}
           onChange={() => onChange((latest) => ({ cardSummary: !latest.cardSummary }))}
-          label={t("notify.cardSummary", "Summarize the mail on assistant cards in my language")}
+          label={t("notify.cardSummary", "AI summary of each mail")}
         />
       </div>
       <div className="notify-proactive-sub">
@@ -422,7 +422,7 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
           {model?.configured
             ? t(
                 "notify.cardSummaryNote",
-                "Instead of the first lines of the mail. Sends the sender, subject and start of each card's mail (codes masked, Gmail left out) to {{endpoint}}, once per mail.",
+                "Shows one line on what the mail is about instead of its first lines. Sends the sender, subject and start of the mail to {{endpoint}} (codes masked, Gmail left out).",
                 { endpoint: model.endpoint },
               )
             : t("notify.briefingSummaryNeedsModel", "Needs an AI model (Settings → AI assistant).")}

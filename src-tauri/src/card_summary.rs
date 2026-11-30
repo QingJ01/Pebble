@@ -1,10 +1,11 @@
 //! One-line summaries for the mail cards in the assistant (#107).
 //!
-//! Off by default (Settings → Notifications). When on, a card asks for a
-//! summary of its mail in the app's language the first time it is shown:
-//! the sender, subject and the start of the body (codes masked, quoted
-//! history dropped, Gmail accounts left out) go to the configured model,
-//! and the answer is kept on the event so it is written once per language.
+//! On by default once a model is configured (Settings → Notifications
+//! turns it off). A card asks for a summary of its mail in the app's
+//! language the first time it is shown: the sender, subject and the start
+//! of the body (codes masked, quoted history dropped, Gmail accounts left
+//! out) go to the configured model, and the answer is kept on the event so
+//! it is written once per language.
 //! Without a model, or on any failure, the card keeps the mail's snippet.
 
 use std::time::Duration;

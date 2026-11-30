@@ -129,7 +129,7 @@ export function storedCardSummary(event: AgentEvent, language: string): string |
 }
 
 /**
- * The AI summary for a card (Settings → Notifications, off by default).
+ * The AI summary for a card (Settings → Notifications, on by default).
  * A stored one shows at once; otherwise it is asked for once per event and
  * language, and the card keeps its snippet until it arrives.
  */

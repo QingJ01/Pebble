@@ -26,7 +26,7 @@ export interface NotifyPrefs {
   briefingEnabled: boolean;
   /** Add an AI summary to the briefing (sends senders and subjects to the model). */
   briefingSummary?: boolean;
-  /** Summarize the mail on assistant cards in the app's language (sends it to the model). */
+  /** Summarize the mail on assistant cards in the app's language (sends it to the model; on by default). */
   cardSummary?: boolean;
   /** Local minute of day for the daily briefing. */
   briefingMinute: number;

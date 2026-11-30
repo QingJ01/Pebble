@@ -1179,8 +1179,8 @@
     "briefingSummary": "在简报开头加一段 AI 总结",
     "briefingSummaryNote": "每天一次，把简报里的发件人和主题（验证码已打码，不含 Gmail）发给 {{endpoint}}。",
     "briefingSummaryNeedsModel": "需要先配置 AI 模型（设置 → AI 助手）。",
-    "cardSummary": "用我的语言概括助手卡片里的邮件",
-    "cardSummaryNote": "代替邮件开头的原文。会把每张卡片对应邮件的发件人、主题和正文开头（验证码已打码，不含 Gmail）发给 {{endpoint}}，每封邮件每种语言只发一次。"
+    "cardSummary": "AI 总结邮件",
+    "cardSummaryNote": "在卡片上用一句话说清邮件讲了什么，不再显示邮件开头的原文。会把发件人、主题和正文开头发给 {{endpoint}}（验证码会打码，不含 Gmail）。"
   },
   "agent": {
     "ackStop": "好，不再跟进「{{title}}」了。",

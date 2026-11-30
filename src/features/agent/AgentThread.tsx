@@ -220,7 +220,7 @@ function MailCard({
           {canOpen && <ArrowUpRight size={13} className="agent-mail__open-icon" aria-hidden="true" />}
         </span>
         {summary ? (
-          <span className="agent-mail__snippet agent-ai-text" title={mail.snippet || undefined}>{summary}</span>
+          <span className="agent-mail__snippet" title={mail.snippet || undefined}>{summary}</span>
         ) : (
           mail.snippet && <span className="agent-mail__snippet">{mail.snippet}</span>
         )}

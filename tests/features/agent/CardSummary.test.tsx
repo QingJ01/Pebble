@@ -77,7 +77,7 @@ describe("AI summaries on assistant mail cards", () => {
   it("shows a summary in the app's language in place of the snippet", async () => {
     setup([awaiting()], { cardSummary: true, configured: true });
     const summary = await screen.findByText("Alice 想在周五前拿到 Q3 报告。");
-    expect(summary.classList.contains("agent-ai-text")).toBe(true);
+    expect(summary.classList.contains("agent-ai-text")).toBe(false);
     expect(summary.getAttribute("title")).toBe(SNIPPET);
     expect(screen.queryByText(SNIPPET)).toBeNull();
     expect(summarizeCalls()).toEqual([["summarize_agent_card", { eventId: "e1", language: "zh" }]]);
