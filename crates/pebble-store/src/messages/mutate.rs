@@ -272,21 +272,28 @@ impl Store {
         })
     }
 
-    /// Undo soft deletes for messages the server still has. A message is
+    /// Undo soft deletes for messages the server still has, taking the
+    /// server's current `(is_read, is_starred)` for each. A message is
     /// skipped when another live message already holds its UID in one of its
-    /// folders, so the restore never creates a duplicate UID. Returns the
-    /// number of messages restored.
-    pub fn bulk_restore_soft_deleted(&self, message_ids: &[String]) -> Result<usize> {
-        if message_ids.is_empty() {
-            return Ok(0);
+    /// folders, so the restore never creates a duplicate UID. Restored
+    /// messages get a search `index` marker in the same transaction, so they
+    /// become searchable again even if the index was rebuilt while they were
+    /// deleted. Returns the IDs actually restored.
+    pub fn bulk_restore_soft_deleted(
+        &self,
+        restores: &[(String, bool, bool)],
+    ) -> Result<Vec<String>> {
+        if restores.is_empty() {
+            return Ok(Vec::new());
         }
         self.with_write(|conn| {
             let tx = conn.unchecked_transaction()?;
             let now = pebble_core::now_timestamp();
-            let mut restored = 0;
+            let mut restored = Vec::new();
             {
-                let mut stmt = tx.prepare(
-                    "UPDATE messages SET is_deleted = 0, deleted_at = NULL, updated_at = ?1
+                let mut restore = tx.prepare(
+                    "UPDATE messages SET is_deleted = 0, deleted_at = NULL, is_read = ?3,
+                            is_starred = ?4, updated_at = ?1
                      WHERE id = ?2 AND is_deleted = 1
                        AND NOT EXISTS (
                            SELECT 1
@@ -300,8 +307,15 @@ impl Store {
                              AND live.remote_id = messages.remote_id
                        )",
                 )?;
-                for id in message_ids {
-                    restored += stmt.execute(params![now, id])?;
+                let mut reindex = tx.prepare(
+                    "INSERT OR REPLACE INTO search_pending (message_id, operation, created_at)
+                     VALUES (?1, 'index', ?2)",
+                )?;
+                for (id, is_read, is_starred) in restores {
+                    if restore.execute(params![now, id, is_read, is_starred])? > 0 {
+                        reindex.execute(params![id, now])?;
+                        restored.push(id.clone());
+                    }
                 }
             }
             tx.commit()?;

@@ -563,16 +563,46 @@ async fn reconcile_restores_soft_deleted_messages_the_server_still_has() {
     store
         .set_folder_sync_state("acct", &inbox.id, &state)
         .unwrap();
-    mailbox
-        .lock()
-        .unwrap()
-        .messages
-        .retain(|message| message.uid != 3);
+    {
+        let mut mailbox = mailbox.lock().unwrap();
+        mailbox.messages.retain(|message| message.uid != 3);
+        // Read in another client while Pebble had it marked deleted.
+        mailbox
+            .messages
+            .iter_mut()
+            .filter(|message| message.uid == 1)
+            .for_each(|message| message.seen = true);
+    }
     assert!(inbox_subjects(&store).is_empty());
 
     worker.reconcile_folder(&inbox).await.unwrap();
 
     assert_eq!(inbox_subjects(&store), vec!["Message 1", "Message 2"]);
+    let restored = store.list_messages_by_folder(&inbox.id, 100, 0).unwrap();
+    for message in &restored {
+        assert_eq!(
+            message.is_read,
+            message.subject == "Message 1",
+            "restored {} must carry the server's flags",
+            message.subject
+        );
+    }
+    let mut pending: Vec<String> = store
+        .list_search_pending()
+        .unwrap()
+        .into_iter()
+        .map(|(id, operation)| {
+            assert_eq!(operation, "index");
+            id
+        })
+        .collect();
+    pending.sort();
+    let mut restored_ids: Vec<String> = restored.into_iter().map(|m| m.id).collect();
+    restored_ids.sort();
+    assert_eq!(
+        pending, restored_ids,
+        "restored messages are queued for search"
+    );
     assert!(
         worker
             .stored_imap_folder_cursor_async(&inbox)

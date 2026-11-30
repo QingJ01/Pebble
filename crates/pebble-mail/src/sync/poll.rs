@@ -355,16 +355,8 @@ impl SyncWorker {
                 .filter(|id| !pending_restore.contains(id))
                 .collect();
             if !wrongly_deleted.is_empty() {
-                let restored = blocking_store(&self.base.store, move |store| {
-                    store.bulk_restore_soft_deleted(&wrongly_deleted)
-                })
-                .await?;
-                if restored > 0 {
-                    info!(
-                        "Restored {} messages in {} that the server still has",
-                        restored, folder.name
-                    );
-                }
+                self.restore_wrongly_deleted(folder, &tombstones, wrongly_deleted)
+                    .await?;
             }
             tombstones_verified = true;
             let pending = message_ids_with_pending_local_changes(
@@ -414,6 +406,85 @@ impl SyncWorker {
             .await?;
         }
 
+        Ok(())
+    }
+
+    /// Bring back soft-deleted messages whose UID the server still has.
+    ///
+    /// Their flags may have changed while they were deleted, and the flag
+    /// pass above only covers live rows (and may already have advanced
+    /// MODSEQ past those changes), so the server's current flags are fetched
+    /// and written with the restore. Restored messages are re-indexed for
+    /// search, durably through `search_pending` and live through a
+    /// reconciliation event.
+    async fn restore_wrongly_deleted(
+        &self,
+        folder: &pebble_core::Folder,
+        tombstones: &[(String, u32)],
+        message_ids: Vec<String>,
+    ) -> Result<()> {
+        let wanted: HashSet<String> = message_ids.into_iter().collect();
+        let uid_by_id: Vec<(String, u32)> = tombstones
+            .iter()
+            .filter(|(id, _)| wanted.contains(id))
+            .cloned()
+            .collect();
+        let uids: Vec<u32> = uid_by_id.iter().map(|(_, uid)| *uid).collect();
+        let (flags, _) = self
+            .provider
+            .inner()
+            .fetch_flags_with_modseq(&folder.remote_id, &uids)
+            .await?;
+        let flags_by_uid: std::collections::HashMap<u32, (bool, bool)> = flags
+            .into_iter()
+            .map(|(uid, is_read, is_starred)| (uid, (is_read, is_starred)))
+            .collect();
+        // A UID missing from the FETCH was expunged since the search: leave
+        // that message deleted.
+        let restores: Vec<(String, bool, bool)> = uid_by_id
+            .into_iter()
+            .filter_map(|(id, uid)| {
+                flags_by_uid
+                    .get(&uid)
+                    .map(|&(is_read, is_starred)| (id, is_read, is_starred))
+            })
+            .collect();
+        if restores.is_empty() {
+            return Ok(());
+        }
+        let restored = blocking_store(&self.base.store, move |store| {
+            store.bulk_restore_soft_deleted(&restores)
+        })
+        .await?;
+        if restored.is_empty() {
+            return Ok(());
+        }
+        info!(
+            "Restored {} messages in {} that the server still has",
+            restored.len(),
+            folder.name
+        );
+        let store = Arc::clone(&self.base.store);
+        let reindex = tokio::task::spawn_blocking(move || -> Result<Vec<StoredMessage>> {
+            let mut events = Vec::with_capacity(restored.len());
+            for message_id in &restored {
+                if let Some(message) = store.get_message(message_id)? {
+                    events.push(StoredMessage {
+                        folder_ids: store.get_message_folder_ids(message_id)?,
+                        message,
+                        notify: false,
+                        reconciliation: true,
+                        signals: Default::default(),
+                    });
+                }
+            }
+            Ok(events)
+        })
+        .await
+        .map_err(|e| PebbleError::Internal(format!("spawn_blocking: {e}")))??;
+        for event in reindex {
+            self.base.emit_message(event);
+        }
         Ok(())
     }
 

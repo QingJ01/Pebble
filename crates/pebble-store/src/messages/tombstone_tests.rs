@@ -98,13 +98,19 @@ fn restore_soft_deleted_message_clears_tombstone() {
     let (store, id) = setup_store_with_message(true, Some(now_timestamp()));
     assert_eq!(
         store
-            .bulk_restore_soft_deleted(std::slice::from_ref(&id))
+            .bulk_restore_soft_deleted(&[(id.clone(), true, true)])
             .unwrap(),
-        1
+        vec![id.clone()]
     );
     let message = store.get_message(&id).unwrap().unwrap();
     assert!(!message.is_deleted);
     assert_eq!(message.deleted_at, None);
+    // The server's flags come along, and search gets a durable re-index.
+    assert!(message.is_read && message.is_starred);
+    assert_eq!(
+        store.list_search_pending().unwrap(),
+        vec![(id, "index".to_string())]
+    );
 }
 
 #[test]
@@ -119,10 +125,11 @@ fn restore_skips_tombstone_whose_uid_is_held_by_a_live_message() {
 
     assert_eq!(
         store
-            .bulk_restore_soft_deleted(std::slice::from_ref(&tombstone_id))
+            .bulk_restore_soft_deleted(&[(tombstone_id.clone(), false, false)])
             .unwrap(),
-        0
+        Vec::<String>::new()
     );
+    assert!(store.list_search_pending().unwrap().is_empty());
     assert!(
         store
             .get_message(&tombstone_id)
