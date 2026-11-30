@@ -65,6 +65,8 @@ export const agentKeys = {
   unread: ["agent", "unread"] as const,
   watches: ["agent", "watches"] as const,
   watchFor: (accountId: string, threadId: string) => ["agent", "watch-for", accountId, threadId] as const,
+  // Not under `all`: a feed refresh must not ask the model again.
+  cardSummary: ["agent-card-summary"] as const,
 };
 
 export interface CreateWatchInput {
@@ -109,6 +111,40 @@ export const markAgentEventsRead = (upTo: number) => invoke<number>("mark_agent_
 export const dismissAgentEvent = (id: string) => invoke<void>("dismiss_agent_event", { id });
 export const resolveAgentEvent = (id: string, action: AgentAction, days?: number) =>
   invoke<AgentEvent | null>("resolve_agent_event", { id, action, days: days ?? null });
+/** A one-line AI summary of a card's mail in `language`; `null` when off or unavailable. */
+export const summarizeAgentCard = (eventId: string, language: string) =>
+  invoke<string | null>("summarize_agent_card", { eventId, language });
+
+/** "zh" for any Chinese locale, else "en": the key a stored summary is kept under. */
+export function summaryLanguage(language: string): "zh" | "en" {
+  return language.toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+/** The summary already stored on the event for `language`, if any. */
+export function storedCardSummary(event: AgentEvent, language: string): string | null {
+  const entry = event.payload.cardSummary as { lang?: unknown; text?: unknown } | undefined;
+  return entry && entry.lang === summaryLanguage(language) && typeof entry.text === "string" && entry.text
+    ? entry.text
+    : null;
+}
+
+/**
+ * The AI summary for a card (Settings → Notifications, off by default).
+ * A stored one shows at once; otherwise it is asked for once per event and
+ * language, and the card keeps its snippet until it arrives.
+ */
+export function useCardSummary(event: AgentEvent | undefined, language: string, enabled: boolean): string | null {
+  const stored = event ? storedCardSummary(event, language) : null;
+  const lang = summaryLanguage(language);
+  const { data } = useQuery({
+    queryKey: [...agentKeys.cardSummary, event?.id ?? "", lang],
+    queryFn: () => summarizeAgentCard(event!.id, lang),
+    enabled: enabled && !!event?.messageId && !stored,
+    staleTime: Infinity,
+    retry: false,
+  });
+  return enabled ? stored ?? data ?? null : null;
+}
 
 /** Refetch agent queries when the backend reports a change. */
 export function useAgentEventsInvalidation() {

@@ -8,12 +8,14 @@ import iconUrl from "@/assets/app-icon.png";
 import {
   useAgentEvents,
   useAgentMutations,
+  useCardSummary,
   type AgentAction,
   type AgentEvent,
   type AgentResolution,
 } from "./api";
 import { useOpenMessage, useReplyToMessage } from "./useOpenMessage";
 import { useAgentModel } from "./model-api";
+import { useNotifySettings } from "@/features/notify/api";
 import { useAccountsQuery } from "@/hooks/queries";
 import { useMailStore } from "@/stores/mail.store";
 import { useComposeStore } from "@/stores/compose.store";
@@ -172,9 +174,12 @@ interface MailRef {
   snippet?: string;
 }
 
-/** A clickable mail inside a message: opens it in the inbox. */
+/** A clickable mail inside a message: opens it in the inbox. With card
+ *  summaries on, `event`'s mail is summarized in the app's language in
+ *  place of its snippet. */
 function MailCard({
   mail,
+  event,
   meta,
   why,
   unread,
@@ -182,14 +187,22 @@ function MailCard({
   children,
 }: {
   mail: MailRef;
+  event?: AgentEvent;
   meta?: ReactNode;
   why?: string | null;
   unread?: boolean;
   settled?: boolean;
   children?: ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const open = useOpenMessage();
+  const { data: notifySettings } = useNotifySettings();
+  const { data: model } = useAgentModel();
+  const summary = useCardSummary(
+    event,
+    i18n.language,
+    !!notifySettings?.defaults.cardSummary && !!model?.configured,
+  );
   const canOpen = !!mail.messageId;
   const body = (
     <>
@@ -206,7 +219,11 @@ function MailCard({
           {mail.subject || t("inbox.noSubject", "(no subject)")}
           {canOpen && <ArrowUpRight size={13} className="agent-mail__open-icon" aria-hidden="true" />}
         </span>
-        {mail.snippet && <span className="agent-mail__snippet">{mail.snippet}</span>}
+        {summary ? (
+          <span className="agent-mail__snippet agent-ai-text" title={mail.snippet || undefined}>{summary}</span>
+        ) : (
+          mail.snippet && <span className="agent-mail__snippet">{mail.snippet}</span>
+        )}
         {why && <span className="agent-mail__why agent-ai-text">{why}</span>}
       </span>
     </>
@@ -253,6 +270,7 @@ function AwaitingCard({ event }: { event: AgentEvent }) {
   return (
     <MailCard
       mail={mailOf(event)}
+      event={event}
       meta={t("agent.waitingFor", "waiting {{time}}", { time: waitedLabel(t, nowSeconds() - num(event.payload.receivedAt)) })}
       why={typeof event.payload.why === "string" ? event.payload.why : null}
       unread={!event.readAt && !resolution}
@@ -445,6 +463,7 @@ function OverdueBlock({ event, compact }: { event: AgentEvent; compact: boolean 
                 subject: str(event.payload.subject) || title,
                 snippet: str(event.payload.snippet),
               }}
+              event={event}
               meta={sentAt ? t("agent.sentAgo", "sent {{time}} ago", { time: waitedLabel(t, nowSeconds() - sentAt) }) : undefined}
               settled={!!resolution}
             />
@@ -493,6 +512,7 @@ function ReplyBlock({ event, compact }: { event: AgentEvent; compact: boolean })
       <div className="agent-mail-list">
         <MailCard
           mail={{ ...mailOf(event), subject: str(event.payload.subject) || str(event.payload.title) }}
+          event={event}
           meta={received ? formatTime(received, undefined, i18n.language) : undefined}
           unread={!event.readAt}
         >
@@ -555,6 +575,7 @@ function DeadlineBlock({ event, compact }: { event: AgentEvent; compact: boolean
       <div className="agent-mail-list">
         <MailCard
           mail={mailOf(event)}
+          event={event}
           meta={<span className="agent-due"><BellRing size={12} aria-hidden="true" /> {when}</span>}
           why={fromModel ? t("agent.deadlineByAi", "Deadline found in the mail") : null}
           unread={!event.readAt && !resolution}

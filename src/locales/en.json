@@ -1203,7 +1203,9 @@
     "aiBulk": "Also check newsletters and automated mail",
     "briefingSummary": "Start the briefing with a short AI summary",
     "briefingSummaryNote": "Sends the senders and subjects in the briefing (codes masked, Gmail left out) to {{endpoint}} once a day.",
-    "briefingSummaryNeedsModel": "Needs an AI model (Settings → AI assistant)."
+    "briefingSummaryNeedsModel": "Needs an AI model (Settings → AI assistant).",
+    "cardSummary": "Summarize the mail on assistant cards in my language",
+    "cardSummaryNote": "Instead of the first lines of the mail. Sends the sender, subject and start of each card's mail (codes masked, Gmail left out) to {{endpoint}}, once per mail and language."
   },
   "agent": {
     "ackStop": "OK, I've stopped following “{{title}}”.",

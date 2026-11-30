@@ -411,6 +411,25 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
       </div>
       <div className="notify-proactive-row">
         <Checkbox
+          checked={!!prefs.cardSummary && !!model?.configured}
+          disabled={!model?.configured}
+          onChange={() => onChange((latest) => ({ cardSummary: !latest.cardSummary }))}
+          label={t("notify.cardSummary", "Summarize the mail on assistant cards in my language")}
+        />
+      </div>
+      <div className="notify-proactive-sub">
+        <p className="notify-proactive-note">
+          {model?.configured
+            ? t(
+                "notify.cardSummaryNote",
+                "Instead of the first lines of the mail. Sends the sender, subject and start of each card's mail (codes masked, Gmail left out) to {{endpoint}}, once per mail.",
+                { endpoint: model.endpoint },
+              )
+            : t("notify.briefingSummaryNeedsModel", "Needs an AI model (Settings → AI assistant).")}
+        </p>
+      </div>
+      <div className="notify-proactive-row">
+        <Checkbox
           checked={prefs.awaitingReplyEnabled}
           onChange={() => onChange((latest) => ({ awaitingReplyEnabled: !latest.awaitingReplyEnabled }))}
           label={t("notify.awaitingEnable", "Remind me about mail waiting for my reply after")}
