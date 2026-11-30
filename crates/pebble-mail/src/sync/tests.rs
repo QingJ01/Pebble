@@ -855,6 +855,33 @@ fn imap_windows_connection_abort_is_retryable_for_polling() {
 }
 
 #[test]
+fn imap_localized_broken_pipe_is_retryable_for_polling() {
+    // Issue #134: Linux reports EPIPE in the system language.
+    let error = pebble_core::PebbleError::Network(
+        "SELECT failed: io: 断开的管道 (os error 32)".to_string(),
+    );
+
+    assert!(is_retryable_imap_connection_error(&error));
+}
+
+#[test]
+fn imap_unrelated_os_error_numbers_are_not_retryable() {
+    let error = pebble_core::PebbleError::Network(
+        "SELECT failed: io: something (os error 320)".to_string(),
+    );
+
+    assert!(!is_retryable_imap_connection_error(&error));
+}
+
+#[test]
+fn imap_deletion_of_every_local_message_needs_a_second_look_only_when_server_is_not_empty() {
+    assert!(imap_deletion_needs_second_look(12, 12, 12));
+    assert!(!imap_deletion_needs_second_look(12, 12, 0));
+    assert!(!imap_deletion_needs_second_look(3, 12, 9));
+    assert!(!imap_deletion_needs_second_look(0, 0, 5));
+}
+
+#[test]
 fn imap_rustls_unexpected_eof_is_retryable_for_polling() {
     let error = pebble_core::PebbleError::Network(
             "SELECT failed: io: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"

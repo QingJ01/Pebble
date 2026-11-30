@@ -151,6 +151,99 @@ where
     }
 }
 
+/// `SELECT` that rejects a truncated response.
+///
+/// async-imap ends its SELECT parser when the stream ends, so a connection
+/// the server already closed yields `Ok(Mailbox::default())`: EXISTS 0 and
+/// no UIDVALIDITY. Every IMAP4rev1 server sends UIDVALIDITY on SELECT, so
+/// its absence means the response never arrived.
+pub(super) async fn select_mailbox(
+    sess: &mut ImapSession,
+    mailbox: &str,
+) -> Result<async_imap::types::Mailbox> {
+    let info = with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+    check_select_complete(&info)?;
+    Ok(info)
+}
+
+pub(super) fn check_select_complete(info: &async_imap::types::Mailbox) -> Result<()> {
+    if info.uid_validity.is_none() {
+        return Err(PebbleError::Network(
+            "SELECT failed: connection closed before UIDVALIDITY was received".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `UID SEARCH` that only succeeds on the command's tagged OK.
+///
+/// async-imap's `uid_search` returns the UIDs collected so far when the
+/// stream ends, and drops a tagged NO/BAD, so a dead connection or a
+/// refused search both look like "no messages match". Callers use the
+/// result to decide what was deleted on the server, so both must be errors.
+pub(super) async fn uid_search_strict(
+    sess: &mut ImapSession,
+    operation: &str,
+    query: impl AsRef<str>,
+) -> Result<Vec<u32>> {
+    let command = format!("UID SEARCH {}", query.as_ref());
+    let search = async {
+        let tag = sess
+            .run_command(&command)
+            .await
+            .map_err(|e| PebbleError::Network(format!("{operation} failed: {e}")))?;
+        read_search_response(sess, &tag, operation).await
+    };
+    match tokio::time::timeout(Duration::from_secs(IMAP_COMMAND_TIMEOUT_SECS), search).await {
+        Ok(result) => result,
+        Err(_) => Err(imap_timeout_error(operation, IMAP_COMMAND_TIMEOUT_SECS)),
+    }
+}
+
+async fn read_search_response(
+    sess: &mut ImapSession,
+    tag: &async_imap::imap_proto::RequestId,
+    operation: &str,
+) -> Result<Vec<u32>> {
+    use async_imap::imap_proto::{MailboxDatum, Response, Status};
+
+    let mut uids = Vec::new();
+    loop {
+        let response = sess
+            .read_response()
+            .await
+            .ok_or_else(|| {
+                PebbleError::Network(format!(
+                    "{operation} failed: connection closed before the server finished"
+                ))
+            })?
+            .map_err(|e| PebbleError::Network(format!("{operation} failed: {e}")))?;
+        match response.parsed() {
+            Response::MailboxData(MailboxDatum::Search(found)) => uids.extend_from_slice(found),
+            Response::Done {
+                tag: done_tag,
+                status,
+                information,
+                ..
+            } if done_tag == tag => {
+                if *status == Status::Ok {
+                    break;
+                }
+                return Err(PebbleError::Network(format!(
+                    "{operation} failed: server replied {status:?}: {}",
+                    information.as_deref().unwrap_or("")
+                )));
+            }
+            // Untagged EXISTS/EXPUNGE/FETCH and leftovers of an earlier,
+            // abandoned command carry nothing this search needs.
+            _ => {}
+        }
+    }
+    uids.sort_unstable();
+    uids.dedup();
+    Ok(uids)
+}
+
 /// Build a rustls TLS connector with bundled root certificates.
 pub(super) fn build_tls_connector(
     accept_invalid_certs: bool,
