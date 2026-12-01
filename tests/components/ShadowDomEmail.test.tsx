@@ -77,6 +77,15 @@ describe("ShadowDomEmail", () => {
     expect(shadowMarkup).toContain("display: var(--email-content-display)");
   });
 
+  it("renders mail into a body element so the mail's body rules apply", async () => {
+    const { container } = render(<ShadowDomEmail html={"<style>body { font-family: Inter }</style><p>Hi</p>"} />);
+    const host = container.firstChild as HTMLDivElement | null;
+
+    await waitFor(() => {
+      expect(host?.shadowRoot?.querySelector(".pebble-email-content > body > p")).not.toBeNull();
+    });
+  });
+
   it("preserves sender-authored link and button colors", () => {
     const { container } = render(
       <ShadowDomEmail html={'<a href="https://example.com" style="color: blue">Link</a><a href="https://example.com" style="background: blue; color: white"><span style="color: white">Button</span></a>'} />,
@@ -105,7 +114,7 @@ describe("ShadowDomEmail", () => {
     });
 
     const shadowMarkup = host!.shadowRoot!.innerHTML;
-    expect(shadowMarkup).toContain('.pebble-email-content > table[height="100%"]');
+    expect(shadowMarkup).toContain('.pebble-email-content > body > table[height="100%"]');
     expect(shadowMarkup).toContain('style="height: 100%; background: #f1f1f1"');
     expect(shadowMarkup).toContain("height: auto !important");
     expect(shadowMarkup).toContain("min-height: 0 !important");

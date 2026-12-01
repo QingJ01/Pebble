@@ -45,6 +45,7 @@ const SAFE_STYLE_PROPERTIES = new Set([
   "padding-left",
   "padding-right",
   "padding-top",
+  "position",
   "text-align",
   "text-decoration",
   "vertical-align",
@@ -85,6 +86,8 @@ function filterStyleAttribute(style: string): string {
       const value = rawValue.join(":").trim().toLowerCase();
       if (!SAFE_STYLE_PROPERTIES.has(name) || !value) return false;
       if (name === "background") return isSafeBackgroundShorthandValue(value);
+      // Only in-flow positions: a `relative` cell anchors the mail's own decorations.
+      if (name === "position") return value === "relative" || value === "static";
       if (value.includes("\\")) return false;
       return !/(url\s*\(|expression\s*\(|javascript:|vbscript:|data:|@import)/i.test(value);
     })
