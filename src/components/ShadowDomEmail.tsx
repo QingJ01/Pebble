@@ -118,6 +118,8 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
           color: var(--color-text-primary);
           background: transparent;
         }
+        /* Zero specificity: replaces the UA's 8px body margin, loses to the mail's own. */
+        :where(.pebble-email-content > body) { margin: 0; }
         .pebble-plain-text-email {
           margin: 0;
           font: inherit;
@@ -142,22 +144,21 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
         pre:hover::-webkit-scrollbar-thumb {
           background-color: var(--color-scrollbar-thumb-hover);
         }
-        table { border-collapse: collapse; }
-        .pebble-email-content > table[height="100%"],
-        .pebble-email-content > div[height="100%"],
-        .pebble-email-content > center[height="100%"],
-        .pebble-email-content > table[style*="height:100%" i],
-        .pebble-email-content > table[style*="height: 100%" i],
-        .pebble-email-content > table[style*="height:100vh" i],
-        .pebble-email-content > table[style*="height: 100vh" i],
-        .pebble-email-content > div[style*="height:100%" i],
-        .pebble-email-content > div[style*="height: 100%" i],
-        .pebble-email-content > div[style*="height:100vh" i],
-        .pebble-email-content > div[style*="height: 100vh" i],
-        .pebble-email-content > center[style*="height:100%" i],
-        .pebble-email-content > center[style*="height: 100%" i],
-        .pebble-email-content > center[style*="height:100vh" i],
-        .pebble-email-content > center[style*="height: 100vh" i] {
+        .pebble-email-content > body > table[height="100%"],
+        .pebble-email-content > body > div[height="100%"],
+        .pebble-email-content > body > center[height="100%"],
+        .pebble-email-content > body > table[style*="height:100%" i],
+        .pebble-email-content > body > table[style*="height: 100%" i],
+        .pebble-email-content > body > table[style*="height:100vh" i],
+        .pebble-email-content > body > table[style*="height: 100vh" i],
+        .pebble-email-content > body > div[style*="height:100%" i],
+        .pebble-email-content > body > div[style*="height: 100%" i],
+        .pebble-email-content > body > div[style*="height:100vh" i],
+        .pebble-email-content > body > div[style*="height: 100vh" i],
+        .pebble-email-content > body > center[style*="height:100%" i],
+        .pebble-email-content > body > center[style*="height: 100%" i],
+        .pebble-email-content > body > center[style*="height:100vh" i],
+        .pebble-email-content > body > center[style*="height: 100vh" i] {
           height: auto !important;
           min-height: 0 !important;
         }
@@ -178,11 +179,18 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
           box-sizing: border-box;
         }
       </style>
-      <div class="pebble-email-content"${isPlainText ? " data-plain-text" : darkMode !== "off" ? ` data-dark-mode="${darkMode}"` : ""}>${safeHtml}</div>
+      <div class="pebble-email-content"${isPlainText ? " data-plain-text" : darkMode !== "off" ? ` data-dark-mode="${darkMode}"` : ""}></div>
     `;
-    if (!isPlainText && darkMode === "auto") {
-      const content = shadow.querySelector<HTMLElement>(".pebble-email-content");
-      if (content && !darkenSimpleEmail(content)) content.removeAttribute("data-dark-mode");
+    const content = shadow.querySelector<HTMLElement>(".pebble-email-content")!;
+    // The mail goes in a real <body> inside Pebble's card, so its own
+    // `body { … }` rules (fonts, sizes, padding) apply as in a browser without
+    // reaching the card. The parser drops a <body> tag in a fragment, hence
+    // createElement.
+    const mailBody = document.createElement("body");
+    mailBody.innerHTML = safeHtml;
+    content.append(mailBody);
+    if (!isPlainText && darkMode === "auto" && !darkenSimpleEmail(content)) {
+      content.removeAttribute("data-dark-mode");
     }
 
     const handleClick = (event: Event) => {

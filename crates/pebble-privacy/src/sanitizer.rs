@@ -96,15 +96,21 @@ fn extract_body_fragment(raw_html: &str) -> String {
         if let Some(open_end) = find_tag_end(&raw_html[body_start..]) {
             let content_start = body_start + open_end + 1;
             let body_tag = &raw_html[body_start..content_start];
+            let html_tag = find_ascii_case_insensitive(&raw_html[..body_start], "<html")
+                .and_then(|start| {
+                    let end = find_tag_end(&raw_html[start..body_start])?;
+                    Some(&raw_html[start..=start + end])
+                });
             if let Some(close_start) =
                 find_ascii_case_insensitive(&raw_html[content_start..], "</body")
             {
                 return wrap_body_fragment(
+                    html_tag,
                     body_tag,
                     &raw_html[content_start..content_start + close_start],
                 );
             }
-            return wrap_body_fragment(body_tag, &raw_html[content_start..]);
+            return wrap_body_fragment(html_tag, body_tag, &raw_html[content_start..]);
         }
     }
 
@@ -122,12 +128,39 @@ fn allow_external_stylesheets(mode: &PrivacyMode) -> bool {
     matches!(mode, PrivacyMode::Off)
 }
 
-fn extract_head_fragment(raw_html: &str) -> Option<&str> {
+/// The <head> contents with comments removed, so styles inside Outlook
+/// conditional comments (`<!--[if mso]><style>…<![endif]-->`) stay ignored,
+/// as they are in every browser-based mail client.
+fn extract_head_fragment(raw_html: &str) -> Option<String> {
     let head_start = find_ascii_case_insensitive(raw_html, "<head")?;
     let open_end = find_tag_end(&raw_html[head_start..])?;
     let content_start = head_start + open_end + 1;
     let close_start_rel = find_ascii_case_insensitive(&raw_html[content_start..], "</head")?;
-    Some(&raw_html[content_start..content_start + close_start_rel])
+    Some(strip_html_comments(
+        &raw_html[content_start..content_start + close_start_rel],
+    ))
+}
+
+fn strip_html_comments(html: &str) -> String {
+    let mut output = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        // `<!-->` and `<!--->` close immediately (the `<!--[if !mso]><!-->` idiom).
+        rest = if let Some(tail) = after.strip_prefix('>') {
+            tail
+        } else if let Some(tail) = after.strip_prefix("->") {
+            tail
+        } else {
+            match after.find("-->") {
+                Some(end) => &after[end + 3..],
+                None => "",
+            }
+        };
+    }
+    output.push_str(rest);
+    output
 }
 
 fn collect_head_style_tags(raw_html: &str) -> String {
@@ -261,12 +294,22 @@ fn looks_like_html_document(html: &str) -> bool {
         || find_ascii_case_insensitive(html, "<!doctype").is_some()
 }
 
-fn wrap_body_fragment(body_tag: &str, body_html: &str) -> String {
+fn wrap_body_fragment(html_tag: Option<&str>, body_tag: &str, body_html: &str) -> String {
     let body_class = html_attr_value(body_tag, "class")
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     let body_style = body_style_from_attrs(body_tag);
-    if body_class.is_none() && body_style.is_none() {
+    // Text direction and language, from <body> or else <html>: they drive
+    // right-to-left layout and the regional glyphs of CJK text.
+    let inherited = |name: &str| {
+        html_attr_value(body_tag, name)
+            .or_else(|| html_tag.and_then(|tag| html_attr_value(tag, name)))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let dir = inherited("dir");
+    let lang = inherited("lang");
+    if body_class.is_none() && body_style.is_none() && dir.is_none() && lang.is_none() {
         return body_html.to_string();
     }
 
@@ -274,14 +317,17 @@ fn wrap_body_fragment(body_tag: &str, body_html: &str) -> String {
         Some(class) => format!("pebble-email-body {class}"),
         None => "pebble-email-body".to_string(),
     };
-    let style_attr = body_style
-        .map(|style| format!(r#" style="{}""#, html_escape(&style)))
-        .unwrap_or_default();
+    let mut attrs = String::new();
+    for (name, value) in [("style", body_style), ("dir", dir), ("lang", lang)] {
+        if let Some(value) = value {
+            attrs.push_str(&format!(r#" {name}="{}""#, html_escape(&value)));
+        }
+    }
 
     format!(
         r#"<div class="{}"{}>{}</div>"#,
         html_escape(&class_attr),
-        style_attr,
+        attrs,
         body_html
     )
 }
@@ -431,6 +477,7 @@ fn filter_css_properties(style: &str) -> String {
         "clear",
         "list-style",
         "list-style-type",
+        "position",
         "table-layout",
     ];
 
@@ -448,6 +495,11 @@ fn filter_css_properties(style: &str) -> String {
                 return None;
             }
             if prop == "background" && !is_safe_background_shorthand_value(&value) {
+                return None;
+            }
+            // Only positions that keep the element in flow: a `relative` cell
+            // anchors the mail's own absolutely positioned decorations.
+            if prop == "position" && !matches!(value.as_str(), "relative" | "static") {
                 return None;
             }
             // Reject URL/script-bearing values and CSS escapes that can hide them.
@@ -657,7 +709,7 @@ fn build_sanitizer(mode: &PrivacyMode) -> Builder<'static> {
 
     // Generic attributes allowed on all tags
     builder.generic_attributes(
-        ["style", "class", "dir", "id"]
+        ["style", "class", "dir", "id", "lang"]
             .iter()
             .copied()
             .collect::<HashSet<_>>(),
@@ -1509,6 +1561,46 @@ mod tests {
         assert!(result.html.contains(".cta{font-weight:bold}"));
         assert!(result.html.contains("Visible body"));
         assert!(!result.html.contains("Leaked subject"));
+    }
+
+    #[test]
+    fn head_styles_inside_outlook_conditional_comments_are_ignored() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<html><head><!--[if mso]><style>li{margin-left:-32px}/* 仅限 Outlook */</style><![endif]--><!-- 注释 --><!--[if !mso]><!--><style>.web{color:red}</style><!--<![endif]--><style>.all{color:blue}</style></head><body><p>Visible body</p></body></html>"#;
+        let result = guard.render_safe_html(html, &PrivacyMode::LoadOnce);
+
+        assert!(!result.html.contains("margin-left:-32px"));
+        assert!(result.html.contains(".web{color:red}"));
+        assert!(result.html.contains(".all{color:blue}"));
+        assert!(!result.html.contains("仅限"));
+    }
+
+    #[test]
+    fn strip_html_comments_handles_multibyte_text_and_unclosed_comments() {
+        assert_eq!(strip_html_comments("前<!-- 中 -->后"), "前后");
+        assert_eq!(strip_html_comments("a<!-->b<!--->c"), "abc");
+        assert_eq!(strip_html_comments("保留<!-- 未闭合"), "保留");
+    }
+
+    #[test]
+    fn keeps_document_direction_and_language() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<html lang="ar"><head></head><body dir="rtl"><p>مرحبا</p></body></html>"#;
+        let result = guard.render_safe_html(html, &PrivacyMode::LoadOnce);
+        assert!(result.html.contains(r#"dir="rtl""#));
+        assert!(result.html.contains(r#"lang="ar""#));
+        assert!(result.html.contains("مرحبا"));
+
+        let html = r#"<html lang="ja"><body><p>日本語</p></body></html>"#;
+        let result = guard.render_safe_html(html, &PrivacyMode::Strict);
+        assert!(result.html.contains(r#"lang="ja""#));
+    }
+
+    #[test]
+    fn inline_position_keeps_only_in_flow_values() {
+        assert_eq!(filter_css_properties("position: relative"), "position: relative");
+        assert_eq!(filter_css_properties("position: absolute; color: red"), "color: red");
+        assert_eq!(filter_css_properties("position: fixed"), "");
     }
 
     #[test]
