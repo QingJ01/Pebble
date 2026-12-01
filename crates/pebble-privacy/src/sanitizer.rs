@@ -96,8 +96,8 @@ fn extract_body_fragment(raw_html: &str) -> String {
         if let Some(open_end) = find_tag_end(&raw_html[body_start..]) {
             let content_start = body_start + open_end + 1;
             let body_tag = &raw_html[body_start..content_start];
-            let html_tag = find_ascii_case_insensitive(&raw_html[..body_start], "<html")
-                .and_then(|start| {
+            let html_tag =
+                find_ascii_case_insensitive(&raw_html[..body_start], "<html").and_then(|start| {
                     let end = find_tag_end(&raw_html[start..body_start])?;
                     Some(&raw_html[start..=start + end])
                 });
@@ -1598,8 +1598,14 @@ mod tests {
 
     #[test]
     fn inline_position_keeps_only_in_flow_values() {
-        assert_eq!(filter_css_properties("position: relative"), "position: relative");
-        assert_eq!(filter_css_properties("position: absolute; color: red"), "color: red");
+        assert_eq!(
+            filter_css_properties("position: relative"),
+            "position: relative"
+        );
+        assert_eq!(
+            filter_css_properties("position: absolute; color: red"),
+            "color: red"
+        );
         assert_eq!(filter_css_properties("position: fixed"), "");
     }
 
