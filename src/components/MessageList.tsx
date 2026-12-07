@@ -218,6 +218,13 @@ export default function MessageList({
     if (!onRow || event.altKey) return;
     const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     const bindings = useShortcutStore.getState().bindings;
+    // In batch mode j/k move only the cursor row, so vim x must toggle that row, not the open message.
+    if (event.key === "x" && !event.ctrlKey && !event.metaKey && useShortcutStore.getState().vimMode
+      && useMailStore.getState().batchMode && effectiveActiveId) {
+      event.preventDefault();
+      toggleMessageSelection(effectiveActiveId);
+      return;
+    }
     let next: number | null = null;
     if (event.key === "ArrowDown" || matchesBinding(event, bindings["next-message"])) next = current + 1;
     else if (event.key === "ArrowUp" || matchesBinding(event, bindings["prev-message"])) next = current - 1;

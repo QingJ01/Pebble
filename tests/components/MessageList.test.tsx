@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Folder, MessageSummary } from "../../src/lib/api";
 import { useMailStore } from "../../src/stores/mail.store";
 import { BATCH_MOVE_EVENT } from "../../src/lib/vimKeys";
+import { useShortcutStore } from "../../src/stores/shortcut.store";
 
 const mocks = vi.hoisted(() => ({
   accounts: [] as Account[],
@@ -480,6 +481,18 @@ describe("MessageList", () => {
     rerender(<MessageList {...props} selectedMessageId="m-2" />);
     expect(mocks.itemProps["m-1"]).toMatchObject({ isSelected: true, isCursor: false });
     expect(mocks.itemProps["m-2"]).toMatchObject({ isSelected: false, isCursor: true });
+  });
+
+  it("vim x in batch mode checks the cursor row, not the open message", () => {
+    useShortcutStore.setState({ vimMode: true });
+    useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+    render(
+      <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+    );
+    fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" });
+    expect([...useMailStore.getState().selectedMessageIds].sort()).toEqual(["m-1", "m-2"]);
+    useShortcutStore.setState({ vimMode: false });
   });
 
   it("archives the batch through the shared undoable action", async () => {
