@@ -33,6 +33,10 @@ pub struct NotifyPrefsRecord {
     /// Add an AI summary to the daily briefing (sends senders and subjects
     /// to the configured model; off by default).
     pub briefing_summary: bool,
+    /// Summarize the mail behind assistant cards in the UI language (sends
+    /// the start of each such mail to the configured model; on by default,
+    /// does nothing until a model is configured).
+    pub card_summary: bool,
     /// Local minute of day for the daily briefing (09:00 = 540).
     pub briefing_minute: u16,
     /// Nudge about mail that waits for the user's reply.
@@ -58,6 +62,7 @@ impl Default for NotifyPrefsRecord {
             model_send_body: true,
             briefing_enabled: true,
             briefing_summary: false,
+            card_summary: true,
             briefing_minute: 9 * 60,
             awaiting_reply_enabled: true,
             awaiting_reply_hours: 24,
@@ -416,6 +421,7 @@ mod tests {
             "quiet hours come from the defaults"
         );
         assert!(prefs.model_send_body);
+        assert!(prefs.card_summary, "card summaries are on by default");
         store
             .set_notify_prefs_json(
                 "",

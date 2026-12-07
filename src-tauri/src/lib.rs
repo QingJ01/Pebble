@@ -1,6 +1,7 @@
 mod account_colors;
 mod agent;
 mod briefing_summary;
+mod card_summary;
 mod commands;
 mod deadlines;
 mod events;
@@ -892,6 +893,7 @@ pub fn run() {
             commands::agent_feed::update_thread_watch,
             commands::agent_feed::cancel_send_follow_up,
             commands::agent_feed::list_agent_events,
+            card_summary::summarize_agent_card,
             commands::agent_feed::count_unread_agent_events,
             commands::agent_feed::mark_agent_events_read,
             commands::agent_feed::dismiss_agent_event,

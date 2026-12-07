@@ -109,6 +109,25 @@ pub fn summary_messages(input: String, language: &str) -> Vec<ChatMessage> {
     ]
 }
 
+/// A client for the model set up in Settings → AI assistant, through the
+/// global proxy. `None` when no model is configured.
+pub(crate) fn configured_model(state: &AppState) -> Option<OpenAiCompatible> {
+    let config = match load_config(state) {
+        Ok(Some(config)) if !config.endpoint.is_empty() && !config.model.is_empty() => config,
+        _ => return None,
+    };
+    let url = chat_completions_url(&config.endpoint).ok()?;
+    let client = get_global_proxy_raw(&state.crypto, &state.store)
+        .and_then(|proxy| TranslateService::http_client_with_proxy(proxy.as_ref()))
+        .ok()?;
+    Some(OpenAiCompatible {
+        client,
+        url,
+        model: config.model,
+        api_key: config.api_key,
+    })
+}
+
 pub async fn summarize(app: AppHandle, briefing_id: String) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -119,23 +138,8 @@ pub async fn summarize(app: AppHandle, briefing_id: String) {
     let Some(input) = summary_input(&state.store, &event.payload) else {
         return;
     };
-    let config = match load_config(&state) {
-        Ok(Some(config)) if !config.endpoint.is_empty() && !config.model.is_empty() => config,
-        _ => return,
-    };
-    let Ok(url) = chat_completions_url(&config.endpoint) else {
+    let Some(llm) = configured_model(&state) else {
         return;
-    };
-    let Ok(client) = get_global_proxy_raw(&state.crypto, &state.store)
-        .and_then(|proxy| TranslateService::http_client_with_proxy(proxy.as_ref()))
-    else {
-        return;
-    };
-    let llm = OpenAiCompatible {
-        client,
-        url,
-        model: config.model,
-        api_key: config.api_key,
     };
     let messages = summary_messages(input, language());
     let reply = match tokio::time::timeout(TIMEOUT, llm.complete_quick(&messages)).await {
