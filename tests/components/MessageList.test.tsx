@@ -469,6 +469,19 @@ describe("MessageList", () => {
     expect(mocks.queryClient.invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["folder-unread-counts"] });
   });
 
+  it("shows the keyboard cursor apart from the checked rows in batch mode", () => {
+    useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+    const messages = [makeMessage("m-1"), makeMessage("m-2")];
+    const props = { messages, onSelectMessage: vi.fn(), loading: false };
+    const { rerender } = render(<MessageList {...props} selectedMessageId="m-1" />);
+    expect(mocks.itemProps["m-1"]).toMatchObject({ isSelected: true, isCursor: true });
+
+    // j moves to the next message: it gets the cursor without being checked.
+    rerender(<MessageList {...props} selectedMessageId="m-2" />);
+    expect(mocks.itemProps["m-1"]).toMatchObject({ isSelected: true, isCursor: false });
+    expect(mocks.itemProps["m-2"]).toMatchObject({ isSelected: false, isCursor: true });
+  });
+
   it("archives the batch through the shared undoable action", async () => {
     mocks.batchArchive.mockResolvedValueOnce(2);
     useMailStore.setState({

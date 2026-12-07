@@ -465,6 +465,7 @@ export default function MessageList({
                   message={message}
                   labels={labelsByMessage[message.id] ?? []}
                   isSelected={batchMode ? selectedMessageIds.has(message.id) : message.id === selectedMessageId}
+                  isCursor={batchMode && message.id === effectiveActiveId}
                   onClick={(event) => handleRowClick(virtualItem.index, event)}
                   onOpen={() => {
                     scrolledForRef.current = message.id;
