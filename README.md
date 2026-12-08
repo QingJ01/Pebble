@@ -110,7 +110,7 @@ Download the latest build from [Releases](https://github.com/QingJ01/Pebble/rele
 
 | Platform | File |
 | --- | --- |
-| Windows | `Pebble_<version>_x64-setup.exe` |
+| Windows | `Pebble_<version>_x64-setup.exe` (installer) or `Pebble_<version>_x64-portable.zip` (unzip and run `Pebble.exe`) |
 | macOS (Apple silicon) | `Pebble_<version>_aarch64-arm64.dmg` |
 | macOS (Intel) | `Pebble_<version>_x64-x64.dmg` |
 | Linux | `.AppImage`, `.deb` or `.rpm` |

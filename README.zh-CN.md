@@ -110,7 +110,7 @@ Pebble 是用 Rust、Tauri 和 React 构建的桌面邮件客户端。邮件、�
 
 | 平台 | 文件 |
 | --- | --- |
-| Windows | `Pebble_<版本>_x64-setup.exe` |
+| Windows | `Pebble_<版本>_x64-setup.exe`（安装版）或 `Pebble_<版本>_x64-portable.zip`（解压后运行 `Pebble.exe`） |
 | macOS（Apple 芯片） | `Pebble_<版本>_aarch64-arm64.dmg` |
 | macOS（Intel） | `Pebble_<版本>_x64-x64.dmg` |
 | Linux | `.AppImage`、`.deb` 或 `.rpm` |

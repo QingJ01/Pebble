@@ -117,6 +117,28 @@ describe("macOS release configuration", () => {
     expect(ciWorkflow).toContain("build:linux");
   });
 
+  it("ships a portable Windows zip next to the installer (#146)", () => {
+    const releaseWorkflow = readFileSync(
+      resolve(process.cwd(), ".github", "workflows", "release.yml"),
+      "utf8",
+    );
+    const portableReadme = readFileSync(resolve(process.cwd(), "src-tauri", "portable", "README.txt"), "utf8");
+
+    expect(releaseWorkflow).toContain('$exe = "target/release/pebble.exe"');
+    expect(releaseWorkflow).toContain('Copy-Item -Path "src-tauri/portable/README.txt"');
+    expect(releaseWorkflow).toContain("Pebble_$($env:PEBBLE_VERSION)_x64-portable.zip");
+    // Built before the checksum loop, so it gets a .sha256 like every asset.
+    expect(releaseWorkflow.indexOf("x64-portable.zip")).toBeLessThan(releaseWorkflow.indexOf("Get-FileHash"));
+    // The publish job refuses a release without it.
+    expect(releaseWorkflow).toContain("windows_portable=(release-artifacts/*-portable.zip)");
+    expect(releaseWorkflow).toContain("${#windows_portable[@]} == 0");
+    expect(releaseWorkflow).toContain("${#windows[@]} + ${#windows_portable[@]}");
+
+    expect(portableReadme).toContain("Pebble.exe");
+    expect(portableReadme).toContain("WebView2");
+    expect(portableReadme).toContain("pebble-profile");
+  });
+
   it("uploads unsigned macOS DMG artifacts during tagged releases", () => {
     const releaseWorkflow = readFileSync(
       resolve(process.cwd(), ".github", "workflows", "release.yml"),
