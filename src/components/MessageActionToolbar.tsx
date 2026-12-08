@@ -84,6 +84,7 @@ export default function MessageActionToolbar({
   const [busy, setBusy] = useState(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const replyButtonRef = useRef<HTMLButtonElement>(null);
   const [moreMenu, setMoreMenu] = useState<ContextMenuPosition | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const hiddenActions = useUIStore((s) => s.readerToolbarHidden);
@@ -249,7 +250,7 @@ export default function MessageActionToolbar({
         if (toolbarRef.current?.contains(event.target as Node)) customizeMenu.handleTriggerKeyDown(event);
       }}
     >
-      <IconButton size="md" label={t("messageActions.reply")} icon={<Reply size={16} />} onClick={() => openCompose("reply", message)} />
+      <IconButton ref={replyButtonRef} size="md" label={t("messageActions.reply")} icon={<Reply size={16} />} onClick={() => openCompose("reply", message)} />
       {shows("reply-all") && (
         <IconButton size="md" label={t("messageActions.replyAll")} icon={<ReplyAll size={16} />} onClick={() => openCompose("reply-all", message)} />
       )}
@@ -351,6 +352,8 @@ export default function MessageActionToolbar({
           position={customizeMenu.position}
           onClose={customizeMenu.close}
           restoreFocusTo={customizeMenu.trigger === toolbarRef.current ? undefined : customizeMenu.trigger}
+          // The button that opened it may be gone: hidden, or More once nothing is left in it.
+          fallbackFocus={() => replyButtonRef.current}
           items={customizeItems}
         />
       )}

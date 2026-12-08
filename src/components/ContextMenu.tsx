@@ -9,6 +9,7 @@
  * - Portaled to <body>, layered with --z-menu, registered on the overlay stack
  *   (Escape closes it and nothing underneath).
  * - ↑/↓ wrap, Home/End, Enter/Space activate, Tab closes. First item focused.
+ *   Checkbox items (`checked`) toggle in place and leave the menu open.
  * - Closes on outside pointer down, window resize, scroll outside the menu and
  *   window blur; focus returns to the element that opened it.
  * - Positioned inside the viewport using its measured size (max-height 60vh).
@@ -47,16 +48,20 @@ interface Props {
   onClose: () => void;
   /** Element to focus when the menu closes (defaults to the element focused at open). */
   restoreFocusTo?: HTMLElement | null;
+  /** Focused instead when that element is gone by then (e.g. a button the menu hid). */
+  fallbackFocus?: () => HTMLElement | null;
 }
 
 const MARGIN = 8;
 
-export default function ContextMenu({ label, position, items, onClose, restoreFocusTo }: Props) {
+export default function ContextMenu({ label, position, items, onClose, restoreFocusTo, fallbackFocus }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [placement, setPlacement] = useState<{ left: number; top: number } | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const fallbackFocusRef = useRef(fallbackFocus);
+  fallbackFocusRef.current = fallbackFocus;
 
   if (restoreRef.current === null) {
     restoreRef.current = restoreFocusTo
@@ -84,7 +89,8 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
     const first = menuRef.current?.querySelector<HTMLElement>(ENABLED_ITEM_SELECTOR);
     first?.focus();
     return () => {
-      const target = restoreRef.current;
+      const restore = restoreRef.current;
+      const target = restore && !restore.isConnected ? fallbackFocusRef.current?.() ?? null : restore;
       if (target && target.isConnected && document.activeElement !== target) {
         const active = document.activeElement;
         // Don't steal focus from something the action opened (dialog, compose).
@@ -182,7 +188,8 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
               className={`context-menu__item${item.danger ? " context-menu__item--danger" : ""}`}
               onClick={() => {
                 if (item.disabled) return;
-                close();
+                // Checkbox items stay open so several can be changed in one go.
+                if (item.checked === undefined) close();
                 item.onSelect();
               }}
             >

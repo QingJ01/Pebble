@@ -219,9 +219,12 @@ export default function MessageList({
     const bindings = useShortcutStore.getState().bindings;
     // Ctrl/⌘+A selects every loaded message, like the toolbar's Select all
     // (#143). Only from the list: in the reader it still selects text, and a
-    // user shortcut on the same keys wins.
+    // user shortcut on the same keys wins. Layouts without Latin letters
+    // (Cyrillic, Greek…) use the physical A key, as the browser's own
+    // select-all does; on AZERTY that key types Q, so Latin keys go by `key`.
+    const letter = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code === "KeyA" ? "a" : "";
     if (
-      (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "a"
+      (event.ctrlKey || event.metaKey) && !event.shiftKey && letter === "a"
       && !Object.values(bindings).some((keys) => matchesBinding(event, keys))
     ) {
       event.preventDefault();

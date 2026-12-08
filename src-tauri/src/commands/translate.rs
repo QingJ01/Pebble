@@ -1,11 +1,11 @@
-use super::network::{get_global_proxy_raw, is_private_network_host};
+use super::network::get_global_proxy_raw;
 use crate::commands::encrypted_store::{ACTIVE_TRANSLATE_CONFIG_ID, TRANSLATE_CONFIG_PURPOSE};
 use crate::state::AppState;
 use pebble_core::{now_timestamp, PebbleError, TranslateConfig};
 use pebble_crypto::CryptoService;
 use pebble_store::Store;
 use pebble_translate::types::{TranslateProviderConfig, TranslateResult};
-use pebble_translate::TranslateService;
+use pebble_translate::{is_private_network_host, TranslateService};
 use tauri::State;
 
 /// Decode a hex string to bytes.
@@ -337,7 +337,7 @@ fn validate_translate_url(raw: &str) -> std::result::Result<(), PebbleError> {
                     "Credentials are not allowed in plain HTTP endpoint URLs".into(),
                 ));
             }
-            if url.host().as_ref().is_some_and(is_private_network_host) {
+            if url.host_str().is_some_and(is_private_network_host) {
                 Ok(())
             } else {
                 Err(PebbleError::Validation(

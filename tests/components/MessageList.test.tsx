@@ -648,6 +648,19 @@ describe("MessageList", () => {
     expect(onSelectMessage).not.toHaveBeenCalled();
   });
 
+  it("uses the physical A key on layouts without Latin letters, but not on AZERTY's Q", () => {
+    render(<MessageList messages={["m-1", "m-2"].map(makeMessage)} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />);
+    const row = screen.getAllByRole("option")[0];
+
+    // AZERTY: the physical A key types "q"; Ctrl+Q is not select all.
+    expect(fireEvent.keyDown(row, { key: "q", code: "KeyA", ctrlKey: true })).toBe(true);
+    expect(useMailStore.getState().batchMode).toBe(false);
+
+    // Russian layout: the same key types "ф".
+    expect(fireEvent.keyDown(row, { key: "ф", code: "KeyA", ctrlKey: true })).toBe(false);
+    expect(useMailStore.getState().selectedMessageIds.size).toBe(2);
+  });
+
   it("leaves Ctrl+A alone with Shift, or when the user bound it to an action", () => {
     render(<MessageList messages={["m-1", "m-2"].map(makeMessage)} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />);
     const row = screen.getAllByRole("option")[0];

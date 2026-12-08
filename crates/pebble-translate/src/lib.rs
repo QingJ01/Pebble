@@ -2,7 +2,10 @@ pub mod deepl;
 pub mod deeplx;
 pub mod generic;
 pub mod llm;
+mod private_network;
 pub mod types;
+
+pub use private_network::is_private_network_host;
 
 use pebble_core::{HttpProxyConfig, PebbleError, Result};
 use types::{TranslateProviderConfig, TranslateResult};
@@ -14,8 +17,20 @@ impl TranslateService {
         let mut builder = reqwest::ClientBuilder::new().no_proxy();
         if let Some(proxy) = proxy {
             let uri = proxy.socks5h_uri().map_err(PebbleError::Network)?;
-            let reqwest_proxy = reqwest::Proxy::all(&uri)
+            // Fail here, not on the first request, if the proxy is malformed.
+            reqwest::Proxy::all(&uri)
                 .map_err(|e| PebbleError::Network(format!("Invalid proxy: {e}")))?;
+            let proxy_url = reqwest::Url::parse(&uri)
+                .map_err(|e| PebbleError::Network(format!("Invalid proxy: {e}")))?;
+            // Servers on this machine or the LAN are reached directly: a
+            // remote proxy can't see them (#141).
+            let reqwest_proxy = reqwest::Proxy::custom(move |url| {
+                if url.host_str().is_some_and(is_private_network_host) {
+                    None
+                } else {
+                    Some(proxy_url.clone())
+                }
+            });
             builder = builder.proxy(reqwest_proxy);
         }
         builder
@@ -173,6 +188,51 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+
+    fn unused_proxy_config() -> HttpProxyConfig {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        HttpProxyConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+        }
+    }
+
+    #[tokio::test]
+    async fn global_proxy_is_skipped_for_this_machine_and_the_lan() {
+        let origin_url = start_http_origin();
+        // Nothing listens on the proxy port: the request only succeeds if it
+        // goes straight to the local origin.
+        let client =
+            TranslateService::http_client_with_proxy(Some(&unused_proxy_config())).unwrap();
+
+        let response = client
+            .get(origin_url)
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn global_proxy_still_carries_public_hosts() {
+        let client =
+            TranslateService::http_client_with_proxy(Some(&unused_proxy_config())).unwrap();
+
+        // socks5h resolves names at the proxy, so this never touches DNS or
+        // the internet: it fails connecting to the (closed) proxy port.
+        let err = client
+            .get("http://api.example.com/translate")
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await
+            .unwrap_err();
+
+        assert!(err.is_connect(), "{err:?}");
     }
 
     #[test]

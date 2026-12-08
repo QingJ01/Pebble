@@ -43,13 +43,14 @@ const SHORTCUT_GROUPS = [
 const FIXED_SHORTCUT_GROUPS: Array<{
   categoryKey: string;
   categoryFallback: string;
-  rows: Array<{ id: string; labelKey: string; fallback: string; keys: string }>;
+  /** yieldsToBindings: off while one of the user's own shortcuts uses the same keys. */
+  rows: Array<{ id: string; labelKey: string; fallback: string; keys: string; yieldsToBindings?: boolean }>;
 }> = [
   {
     categoryKey: "shortcuts.mailList",
     categoryFallback: "Mail list",
     rows: [
-      { id: "select-all-messages", labelKey: "shortcuts.selectAllMessages", fallback: "Select all messages (in the mail list)", keys: "Ctrl+A" },
+      { id: "select-all-messages", labelKey: "shortcuts.selectAllMessages", fallback: "Select all messages (in the mail list)", keys: "Ctrl+A", yieldsToBindings: true },
     ],
   },
   {
@@ -61,11 +62,26 @@ const FIXED_SHORTCUT_GROUPS: Array<{
   },
 ];
 
-function FixedShortcutRow({ labelKey, fallback, keys }: { labelKey: string; fallback: string; keys: string }) {
+function FixedShortcutRow({ labelKey, fallback, keys, yieldsToBindings }: {
+  labelKey: string;
+  fallback: string;
+  keys: string;
+  yieldsToBindings?: boolean;
+}) {
   const { t } = useTranslation();
+  const bindings = useShortcutStore((s) => s.bindings);
+  const overriddenBy = yieldsToBindings
+    ? Object.entries(bindings).find(([, bound]) => bound.toLowerCase() === keys.toLowerCase())?.[0]
+    : undefined;
   return (
     <SettingsListRow
       title={t(labelKey, fallback)}
+      meta={overriddenBy
+        ? t("shortcuts.fixedOverridden", {
+          action: t(ACTION_I18N_MAP[overriddenBy] ?? overriddenBy),
+          defaultValue: "Off: your shortcut for {{action}} uses the same keys.",
+        })
+        : undefined}
       actions={
         <kbd className="settings-kbd" title={t("shortcuts.fixedBinding", "This shortcut can't be changed")}>
           {formatShortcut(keys)}
@@ -282,7 +298,13 @@ export default function ShortcutsTab() {
               <h4 className="settings-subheading">{t(group.categoryKey, group.categoryFallback)}</h4>
               <SettingsList>
                 {group.rows.map((shortcut) => (
-                  <FixedShortcutRow key={shortcut.id} labelKey={shortcut.labelKey} fallback={shortcut.fallback} keys={shortcut.keys} />
+                  <FixedShortcutRow
+                    key={shortcut.id}
+                    labelKey={shortcut.labelKey}
+                    fallback={shortcut.fallback}
+                    keys={shortcut.keys}
+                    yieldsToBindings={shortcut.yieldsToBindings}
+                  />
                 ))}
               </SettingsList>
             </div>

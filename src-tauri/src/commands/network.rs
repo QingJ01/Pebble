@@ -194,44 +194,6 @@ pub(crate) fn account_proxy_mode_from_auth_value(value: &serde_json::Value) -> A
         .unwrap_or_default()
 }
 
-/// Whether a user-configured endpoint on `host` may use plain `http://`:
-/// the host is this machine or an address on a private network, so the
-/// request never crosses the public internet unencrypted. Self-hosted
-/// translation and model servers on a LAN rarely have TLS (#141).
-///
-/// Domain names count only when they cannot resolve in public DNS:
-/// `localhost` and the names reserved for local use (`.localhost`, mDNS
-/// `.local`, `.home.arpa`, `.internal`).
-pub(crate) fn is_private_network_host(host: &url::Host<&str>) -> bool {
-    use std::net::{Ipv4Addr, Ipv6Addr};
-
-    fn private_v4(ip: Ipv4Addr) -> bool {
-        let [a, b, ..] = ip.octets();
-        ip.is_loopback()
-            || ip.is_private() // 10/8, 172.16/12, 192.168/16
-            || ip.is_link_local() // 169.254/16
-            || (a == 100 && (b & 0xc0) == 64) // 100.64/10 carrier-grade NAT, e.g. Tailscale
-    }
-    fn private_v6(ip: Ipv6Addr) -> bool {
-        if let Some(v4) = ip.to_ipv4_mapped() {
-            return private_v4(v4);
-        }
-        ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-    }
-
-    match host {
-        url::Host::Ipv4(ip) => private_v4(*ip),
-        url::Host::Ipv6(ip) => private_v6(*ip),
-        url::Host::Domain(domain) => {
-            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            domain == "localhost"
-                || [".localhost", ".local", ".home.arpa", ".internal"]
-                    .iter()
-                    .any(|suffix| domain.len() > suffix.len() && domain.ends_with(suffix))
-        }
-    }
-}
-
 #[tauri::command]
 pub async fn get_global_proxy(
     state: State<'_, AppState>,
@@ -253,61 +215,6 @@ pub async fn update_global_proxy(
 mod tests {
     use super::*;
     use pebble_core::HttpProxyConfig;
-
-    fn private(raw: &str) -> bool {
-        let url = url::Url::parse(raw).unwrap();
-        is_private_network_host(&url.host().unwrap())
-    }
-
-    #[test]
-    fn this_machine_and_private_networks_count_as_private() {
-        for raw in [
-            "http://localhost:1188",
-            "http://LOCALHOST",
-            "http://ollama.localhost",
-            "http://127.0.0.1",
-            "http://127.4.5.6",
-            "http://[::1]:11434",
-            "http://10.0.0.8",
-            "http://172.16.0.1",
-            "http://172.31.255.254",
-            "http://192.168.23.1:3425",
-            "http://169.254.10.20",
-            "http://100.64.0.1",
-            "http://100.127.255.254",
-            "http://[fd12:3456::1]",
-            "http://[fe80::1]",
-            "http://[::ffff:192.168.1.2]",
-            "http://mac-studio.local:11434",
-            "http://nas.home.arpa",
-            "http://llm.corp.internal.",
-        ] {
-            assert!(private(raw), "{raw}");
-        }
-    }
-
-    #[test]
-    fn public_hosts_and_lookalikes_are_not_private() {
-        for raw in [
-            "http://api.example.com",
-            "http://8.8.8.8",
-            "http://172.32.0.1",
-            "http://172.15.255.255",
-            "http://192.169.0.1",
-            "http://100.128.0.1",
-            "http://100.63.255.255",
-            "http://[2001:db8::1]",
-            "http://[::ffff:8.8.8.8]",
-            "http://localhost.evil.com",
-            "http://127.0.0.1.evil.com",
-            "http://evil.com/localhost",
-            "http://local",
-            "http://evillocal",
-            "http://notinternal",
-        ] {
-            assert!(!private(raw), "{raw}");
-        }
-    }
 
     #[test]
     fn global_proxy_from_parts_rejects_partial_config() {

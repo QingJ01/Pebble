@@ -367,11 +367,32 @@ describe("MessageActionToolbar", () => {
       expect(useUIStore.getState().readerToolbarHidden).toEqual(["kanban"]);
       expect(screen.queryByRole("button", { name: "Add to kanban" })).toBeNull();
 
-      fireEvent.contextMenu(screen.getByRole("button", { name: "Reply" }), { clientX: 40, clientY: 20 });
+      // The checklist stays open, so several buttons can be changed at once.
       expect(screen.getByRole("menuitemcheckbox", { name: "Add to kanban" }).getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Forward" }));
+      expect(useUIStore.getState().readerToolbarHidden).toEqual(["forward", "kanban"]);
       fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Add to kanban" }));
-      expect(useUIStore.getState().readerToolbarHidden).toEqual([]);
+      expect(useUIStore.getState().readerToolbarHidden).toEqual(["forward"]);
       expect(screen.getByRole("button", { name: "Add to kanban" })).toBeTruthy();
+
+      fireEvent.keyDown(screen.getByRole("menu", { name: "Show in toolbar" }), { key: "Escape" });
+      expect(screen.queryByRole("menu", { name: "Show in toolbar" })).toBeNull();
+    });
+
+    it("returns focus to Reply when the button that opened the checklist is gone", () => {
+      useUIStore.setState({ readerToolbarHidden: ["star"] });
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      const more = screen.getByRole("button", { name: "More actions" });
+      more.focus();
+      fireEvent.click(more);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Customize toolbar…" }));
+      // Showing Star again leaves More empty, so the More button goes away.
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Star" }));
+      expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+
+      fireEvent.keyDown(screen.getByRole("menu", { name: "Show in toolbar" }), { key: "Escape" });
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reply" }));
     });
 
     it("opens the same checklist from Customize toolbar… in More", () => {

@@ -562,6 +562,7 @@
     "mailList": "Mail list",
     "selectAllMessages": "Select all messages (in the mail list)",
     "fixedBinding": "This shortcut can't be changed",
+    "fixedOverridden": "Off: your shortcut for {{action}} uses the same keys.",
     "title": "Keyboard shortcuts",
     "general": "General",
     "navigation": "Navigation",

@@ -557,6 +557,7 @@
     "mailList": "邮件列表",
     "selectAllMessages": "全选邮件（邮件列表中）",
     "fixedBinding": "此快捷键不可修改",
+    "fixedOverridden": "已停用：「{{action}}」的快捷键用了相同的按键。",
     "title": "键盘快捷键",
     "general": "通用",
     "navigation": "导航",
