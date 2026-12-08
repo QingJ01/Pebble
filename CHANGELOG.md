@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP; HTTPS is still required for public addresses (#141).
+- With several messages selected, the "N selected" label no longer runs under the action icons in a narrow mail list (#142).
 
 ## [0.2.1] - 2026-11-27
 
