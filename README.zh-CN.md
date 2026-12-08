@@ -216,6 +216,9 @@ Pebble/
 |   |-- pebble-crypto/      凭据加密
 |   |-- pebble-oauth/       OAuth 2.0（PKCE）
 |   |-- pebble-rules/       规则引擎
+|   |-- pebble-notify/      智能通知分级与截止时间
+|   |-- pebble-notify-eval/ 智能通知评测工具
+|   |-- pebble-mcp/         本地 MCP 桥接（stdio）
 |   |-- pebble-translate/   翻译服务
 |   `-- pebble-webdav/      WebDAV 备份
 |-- tests/                  前端测试

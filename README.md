@@ -216,6 +216,9 @@ Pebble/
 |   |-- pebble-crypto/      Credential encryption
 |   |-- pebble-oauth/       OAuth 2.0 with PKCE
 |   |-- pebble-rules/       Rules engine
+|   |-- pebble-notify/      Smart notification triage and deadlines
+|   |-- pebble-notify-eval/ Evaluation tool for smart notifications
+|   |-- pebble-mcp/         Local MCP bridge (stdio) to the running app
 |   |-- pebble-translate/   Translation providers
 |   `-- pebble-webdav/      WebDAV backup
 |-- tests/                  Frontend tests
