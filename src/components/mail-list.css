@@ -110,6 +110,14 @@
   background-color: var(--color-fill-selected);
 }
 
+.message-list-row--cursor {
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+
+.message-list-row--cursor[aria-selected="false"] {
+  background-color: var(--color-fill-hover);
+}
+
 .app-shell--with-background .message-list-row[aria-selected="true"],
 .app-shell--with-background .thread-list-row[aria-selected="true"],
 .app-shell--with-background .search-result-row[aria-selected="true"] {
