@@ -11,6 +11,16 @@ const crates = readdirSync(join(root, "crates"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
 
+function documentedScripts(readme: string) {
+  return [...new Set([...readme.matchAll(/`pnpm ([a-z0-9:_-]+)`|^pnpm ([a-z0-9:_-]+)\r?$/gm)].map(
+    (match) => match[1] ?? match[2],
+  ))];
+}
+
+function missingScripts(documented: string[], available: string[]) {
+  return documented.filter((script) => script !== "install" && !available.includes(script));
+}
+
 describe.each(readmes)("%s stays in sync with the repository", (name) => {
   const readme = readFileSync(join(root, name), "utf8");
 
@@ -25,11 +35,15 @@ describe.each(readmes)("%s stays in sync with the repository", (name) => {
   });
 
   it("only documents pnpm scripts that exist", () => {
-    const builtin = new Set(["install"]);
-    const documented = [...readme.matchAll(/`pnpm ([a-z:]+)`|^pnpm ([a-z:]+)$/gm)].map(
-      (match) => match[1] ?? match[2],
-    );
+    const documented = documentedScripts(readme);
     expect(documented.length).toBeGreaterThan(0);
-    expect(documented.filter((script) => !builtin.has(script) && !scripts.includes(script))).toEqual([]);
+    expect(missingScripts(documented, scripts)).toEqual([]);
   });
+
+  it.each(["check:i18n", "build:windows", "build:macos", "build:linux"])(
+    "detects removal of the documented %s script",
+    (script) => {
+      expect(missingScripts(documentedScripts(readme), scripts.filter((key) => key !== script))).toEqual([script]);
+    },
+  );
 });
