@@ -220,19 +220,37 @@ mod tests {
 
     #[tokio::test]
     async fn global_proxy_still_carries_public_hosts() {
-        let client =
-            TranslateService::http_client_with_proxy(Some(&unused_proxy_config())).unwrap();
+        // A stand-in proxy that records the first byte it receives: a SOCKS5
+        // client greets with 0x05.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (greeted, greeting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut version = [0_u8; 1];
+                if stream.read_exact(&mut version).is_ok() {
+                    let _ = greeted.send(version[0]);
+                }
+            }
+        });
+        let proxy = HttpProxyConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+        };
+        let client = TranslateService::http_client_with_proxy(Some(&proxy)).unwrap();
 
-        // socks5h resolves names at the proxy, so this never touches DNS or
-        // the internet: it fails connecting to the (closed) proxy port.
-        let err = client
+        // The stand-in never answers, so the request itself fails. With
+        // socks5h the name is resolved at the proxy: no DNS or internet here.
+        let _ = client
             .get("http://api.example.com/translate")
-            .timeout(std::time::Duration::from_secs(2))
+            .timeout(std::time::Duration::from_millis(500))
             .send()
-            .await
-            .unwrap_err();
+            .await;
 
-        assert!(err.is_connect(), "{err:?}");
+        assert_eq!(
+            greeting.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(0x05)
+        );
     }
 
     #[test]
