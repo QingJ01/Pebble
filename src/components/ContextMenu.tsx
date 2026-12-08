@@ -14,6 +14,7 @@
  * - Positioned inside the viewport using its measured size (max-height 60vh).
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Check } from "lucide-react";
 import OverlayPortal from "@/components/ui/OverlayPortal";
 import { useOverlayLayer } from "@/hooks/useOverlayLayer";
 import "./context-menu.css";
@@ -27,7 +28,12 @@ export interface ContextMenuItem {
   disabled?: boolean;
   /** Draw a separator above this item. */
   separatorBefore?: boolean;
+  /** Makes the item a checkbox (role="menuitemcheckbox") with this state. */
+  checked?: boolean;
 }
+
+/** Items the keyboard moves between (plain and checkbox items). */
+const ENABLED_ITEM_SELECTOR = '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"])';
 
 export interface ContextMenuPosition {
   x: number;
@@ -75,7 +81,7 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
 
   // Focus the first enabled item; restore focus on unmount.
   useEffect(() => {
-    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])');
+    const first = menuRef.current?.querySelector<HTMLElement>(ENABLED_ITEM_SELECTOR);
     first?.focus();
     return () => {
       const target = restoreRef.current;
@@ -110,7 +116,7 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
   }, [close]);
 
   function menuItems(): HTMLElement[] {
-    return Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? []);
+    return Array.from(menuRef.current?.querySelectorAll<HTMLElement>(ENABLED_ITEM_SELECTOR) ?? []);
   }
 
   function handleKeyDown(event: React.KeyboardEvent) {
@@ -169,7 +175,8 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
             {item.separatorBefore && <div role="separator" className="context-menu__separator" />}
             <button
               type="button"
-              role="menuitem"
+              role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+              aria-checked={item.checked}
               tabIndex={-1}
               aria-disabled={item.disabled || undefined}
               className={`context-menu__item${item.danger ? " context-menu__item--danger" : ""}`}
@@ -179,7 +186,9 @@ export default function ContextMenu({ label, position, items, onClose, restoreFo
                 item.onSelect();
               }}
             >
-              <span className="context-menu__icon" aria-hidden="true">{item.icon}</span>
+              <span className="context-menu__icon" aria-hidden="true">
+                {item.checked === undefined ? item.icon : item.checked && <Check size={14} />}
+              </span>
               <span>{item.label}</span>
             </button>
           </div>

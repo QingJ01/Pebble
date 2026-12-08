@@ -253,6 +253,8 @@
     "themeSystem": "System",
     "themeSystemDesc": "Follows your OS setting",
     "sidebarStyle": "Sidebar style",
+    "readerToolbar": "Reading pane toolbar",
+    "readerToolbarDesc": "Buttons shown above an open message. Hidden ones stay in the More (…) menu; you can also right-click the toolbar to change this.",
     "sidebarStyleGrouped": "Grouped by account",
     "sidebarStyleGroupedDesc": "Each account groups its system and custom folders and can be collapsed",
     "sidebarStyleClassic": "Classic",
@@ -617,6 +619,8 @@
   },
   "messageActions": {
     "moreActions": "More actions",
+    "customizeToolbar": "Customize toolbar…",
+    "customizeToolbarMenu": "Show in toolbar",
     "reply": "Reply",
     "forward": "Forward",
     "star": "Star",

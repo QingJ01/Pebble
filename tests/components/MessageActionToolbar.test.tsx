@@ -99,6 +99,7 @@ vi.mock("../../src/hooks/mutations/mailActions", () => ({
 }));
 
 import MessageActionToolbar from "../../src/components/MessageActionToolbar";
+import { useUIStore } from "../../src/stores/ui.store";
 
 function makeMessage(): Message {
   return {
@@ -134,6 +135,8 @@ function makeMessage(): Message {
 describe("MessageActionToolbar", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    useUIStore.setState({ readerToolbarHidden: [] });
     mocks.snapshotMessagesCache.mockReturnValue({ messages: "snapshot" });
     mocks.restoreMessage.mockResolvedValue(undefined);
     mocks.runMailAction.mockImplementation(async (_client, _kind, _messages, options) => {
@@ -311,6 +314,85 @@ describe("MessageActionToolbar", () => {
       const del = screen.getByRole("button", { name: "Delete permanently" });
       expect(del.previousElementSibling?.className).toContain("toolbar-separator");
       expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+    });
+  });
+
+  describe("customizing the toolbar (#144)", () => {
+    it("leaves hidden buttons out of the row but keeps them in More", () => {
+      useUIStore.setState({ readerToolbarHidden: ["forward", "kanban"] });
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      expect(screen.queryByRole("button", { name: "Forward" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add to kanban" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Reply all" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Move to folder" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+      expect(items).toEqual(["Forward", "Add to kanban", "Customize toolbar…"]);
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Forward" }));
+      expect(mocks.openCompose).toHaveBeenCalledWith("forward", expect.objectContaining({ id: "message-1" }));
+    });
+
+    it("archives from More when the Archive button is hidden", async () => {
+      useUIStore.setState({ readerToolbarHidden: ["archive"] });
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+
+      await waitFor(() => expect(mocks.runMailAction).toHaveBeenCalledWith(
+        mocks.queryClient, "archive", [expect.objectContaining({ id: "message-1" })], expect.anything(),
+      ));
+    });
+
+    it("right-clicking the toolbar opens a checklist that hides and shows buttons", () => {
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Reply" }), { clientX: 40, clientY: 20 });
+      const menu = screen.getByRole("menu", { name: "Show in toolbar" });
+      const boxes = Array.from(menu.querySelectorAll('[role="menuitemcheckbox"]'));
+      expect(boxes.map((box) => [box.textContent, box.getAttribute("aria-checked")])).toEqual([
+        ["Reply all", "true"],
+        ["Forward", "true"],
+        ["Star", "true"],
+        ["Archive", "true"],
+        ["Move to folder", "true"],
+        ["Add to kanban", "true"],
+      ]);
+
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Add to kanban" }));
+      expect(useUIStore.getState().readerToolbarHidden).toEqual(["kanban"]);
+      expect(screen.queryByRole("button", { name: "Add to kanban" })).toBeNull();
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Reply" }), { clientX: 40, clientY: 20 });
+      expect(screen.getByRole("menuitemcheckbox", { name: "Add to kanban" }).getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Add to kanban" }));
+      expect(useUIStore.getState().readerToolbarHidden).toEqual([]);
+      expect(screen.getByRole("button", { name: "Add to kanban" })).toBeTruthy();
+    });
+
+    it("opens the same checklist from Customize toolbar… in More", () => {
+      useUIStore.setState({ readerToolbarHidden: ["star"] });
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Customize toolbar…" }));
+
+      expect(screen.getByRole("menu", { name: "Show in toolbar" })).toBeTruthy();
+      expect(screen.getByRole("menuitemcheckbox", { name: "Star" }).getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("doesn't open the checklist for right-clicks inside its menus", () => {
+      useUIStore.setState({ readerToolbarHidden: ["star"] });
+      render(<MessageActionToolbar message={makeMessage()} onBack={vi.fn()} onMessageUpdate={vi.fn()} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+      fireEvent.contextMenu(screen.getByRole("menuitem", { name: "Star" }));
+
+      expect(screen.queryByRole("menu", { name: "Show in toolbar" })).toBeNull();
     });
   });
 
