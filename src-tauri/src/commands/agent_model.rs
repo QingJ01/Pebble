@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::commands::encrypted_store::{load_secure_user_data, store_secure_user_data};
-use crate::commands::network::get_global_proxy_raw;
+use crate::commands::network::{get_global_proxy_raw, is_private_network_host};
 use crate::state::AppState;
 use pebble_core::PebbleError;
 use pebble_translate::TranslateService;
@@ -51,9 +51,11 @@ pub fn chat_completions_url(endpoint: &str) -> CmdResult<String> {
             "The endpoint must start with https:// or http://".into(),
         ));
     }
-    if parsed.scheme() == "http" && !is_local_host(parsed.host_str().unwrap_or_default()) {
+    // Plain http:// is fine on this machine or a private network (a LAN
+    // Ollama box, say); anything public needs TLS (#141).
+    if parsed.scheme() == "http" && !parsed.host().as_ref().is_some_and(is_private_network_host) {
         return Err(PebbleError::Validation(
-            "Use https:// for remote endpoints (http:// is only allowed for this machine)".into(),
+            "Use https:// for public endpoints (http:// is only allowed for this machine or a private network address)".into(),
         ));
     }
     Ok(if trimmed.ends_with("/chat/completions") {
@@ -328,9 +330,13 @@ mod tests {
             chat_completions_url("http://localhost:11434").unwrap(),
             "http://localhost:11434/v1/chat/completions"
         );
+        assert_eq!(
+            chat_completions_url("http://192.168.23.1:3425").unwrap(),
+            "http://192.168.23.1:3425/v1/chat/completions"
+        );
         assert!(
             chat_completions_url("http://api.example.com").is_err(),
-            "plain http only for this machine"
+            "plain http only for this machine or a private network"
         );
         assert!(chat_completions_url("ftp://x").is_err());
         assert!(chat_completions_url("not a url").is_err());

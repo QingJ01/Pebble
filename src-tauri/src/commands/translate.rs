@@ -1,4 +1,4 @@
-use super::network::get_global_proxy_raw;
+use super::network::{get_global_proxy_raw, is_private_network_host};
 use crate::commands::encrypted_store::{ACTIVE_TRANSLATE_CONFIG_ID, TRANSLATE_CONFIG_PURPOSE};
 use crate::state::AppState;
 use pebble_core::{now_timestamp, PebbleError, TranslateConfig};
@@ -320,7 +320,7 @@ fn validate_provider_config(
 }
 
 /// Validate that a translate endpoint URL is safe: HTTPS is required, plain
-/// HTTP is only allowed for real loopback hosts.
+/// HTTP is only allowed for this machine or a private network (#141).
 fn validate_translate_url(raw: &str) -> std::result::Result<(), PebbleError> {
     let url = url::Url::parse(raw.trim())
         .map_err(|_| PebbleError::Validation("Invalid translate endpoint URL".into()))?;
@@ -337,17 +337,11 @@ fn validate_translate_url(raw: &str) -> std::result::Result<(), PebbleError> {
                     "Credentials are not allowed in plain HTTP endpoint URLs".into(),
                 ));
             }
-            let is_loopback = match url.host() {
-                Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-                None => false,
-            };
-            if is_loopback {
+            if url.host().as_ref().is_some_and(is_private_network_host) {
                 Ok(())
             } else {
                 Err(PebbleError::Validation(
-                    "Only HTTPS URLs are allowed for remote services".into(),
+                    "Use https:// for public services (http:// is only allowed for this machine or a private network address)".into(),
                 ))
             }
         }
@@ -453,6 +447,9 @@ mod tests {
             "http://127.1.2.3/translate",
             "http://[::1]:1188/translate",
             "http://LOCALHOST/translate",
+            "http://192.168.23.1:3425/v1",
+            "http://10.0.0.5:1188/translate",
+            "http://mac-studio.local:11434",
         ] {
             assert!(validate_translate_url(ok).is_ok(), "{ok}");
         }
@@ -462,6 +459,9 @@ mod tests {
             "http://127.0.0.1.evil.com/",
             "http://evil.com/localhost",
             "http://localhost.evil.com/",
+            "http://api.example.com/translate",
+            "http://8.8.8.8/translate",
+            "http://user:pass@192.168.1.2/translate",
             "ftp://localhost/",
             "javascript:alert(1)",
             "not a url",
