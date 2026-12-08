@@ -188,7 +188,7 @@ In development the values are read from `.env`; release builds take them from th
 | `pnpm check:i18n` | Check that English and Chinese strings match. |
 | `pnpm build:frontend` | Type-check and build the frontend. |
 | `pnpm build` | Build the desktop app for the current platform. |
-| `pnpm build:windows` / `build:macos` / `build:linux` | Build installers for one platform (NSIS; `.app` + `.dmg`; AppImage, deb and rpm). |
+| `pnpm build:windows` / `pnpm build:macos` / `pnpm build:linux` | Build installers for one platform (NSIS; `.app` + `.dmg`; AppImage, deb and rpm). |
 | `cargo test --workspace` | Rust tests. |
 
 Bundles are written to `target/release/bundle/`.
@@ -216,6 +216,9 @@ Pebble/
 |   |-- pebble-crypto/      Credential encryption
 |   |-- pebble-oauth/       OAuth 2.0 with PKCE
 |   |-- pebble-rules/       Rules engine
+|   |-- pebble-notify/      Smart notification triage and deadlines
+|   |-- pebble-notify-eval/ Evaluation tool for smart notifications
+|   |-- pebble-mcp/         Local MCP bridge (stdio) to the running app
 |   |-- pebble-translate/   Translation providers
 |   `-- pebble-webdav/      WebDAV backup
 |-- tests/                  Frontend tests
