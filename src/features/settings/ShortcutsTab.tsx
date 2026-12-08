@@ -40,8 +40,25 @@ const SHORTCUT_GROUPS = [
 
 
 /** Fixed (not rebindable) shortcuts that only apply inside a specific view. */
-const FIXED_SHORTCUTS: Array<{ id: string; labelKey: string; fallback: string; keys: string }> = [
-  { id: "compose-send", labelKey: "shortcuts.composeSend", fallback: "Send message (in compose)", keys: "Ctrl+Enter" },
+const FIXED_SHORTCUT_GROUPS: Array<{
+  categoryKey: string;
+  categoryFallback: string;
+  rows: Array<{ id: string; labelKey: string; fallback: string; keys: string }>;
+}> = [
+  {
+    categoryKey: "shortcuts.mailList",
+    categoryFallback: "Mail list",
+    rows: [
+      { id: "select-all-messages", labelKey: "shortcuts.selectAllMessages", fallback: "Select all messages (in the mail list)", keys: "Ctrl+A" },
+    ],
+  },
+  {
+    categoryKey: "shortcuts.compose",
+    categoryFallback: "Compose",
+    rows: [
+      { id: "compose-send", labelKey: "shortcuts.composeSend", fallback: "Send message (in compose)", keys: "Ctrl+Enter" },
+    ],
+  },
 ];
 
 function FixedShortcutRow({ labelKey, fallback, keys }: { labelKey: string; fallback: string; keys: string }) {
@@ -260,14 +277,16 @@ export default function ShortcutsTab() {
 
           <VimKeysList />
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-            <h4 className="settings-subheading">{t("shortcuts.compose", "Compose")}</h4>
-            <SettingsList>
-              {FIXED_SHORTCUTS.map((shortcut) => (
-                <FixedShortcutRow key={shortcut.id} labelKey={shortcut.labelKey} fallback={shortcut.fallback} keys={shortcut.keys} />
-              ))}
-            </SettingsList>
-          </div>
+          {FIXED_SHORTCUT_GROUPS.map((group) => (
+            <div key={group.categoryKey} style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+              <h4 className="settings-subheading">{t(group.categoryKey, group.categoryFallback)}</h4>
+              <SettingsList>
+                {group.rows.map((shortcut) => (
+                  <FixedShortcutRow key={shortcut.id} labelKey={shortcut.labelKey} fallback={shortcut.fallback} keys={shortcut.keys} />
+                ))}
+              </SettingsList>
+            </div>
+          ))}
         </div>
       </SettingsSection>
     </div>

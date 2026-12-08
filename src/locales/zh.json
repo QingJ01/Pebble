@@ -552,6 +552,8 @@
   "shortcuts": {
     "compose": "撰写",
     "composeSend": "发送邮件（撰写时）",
+    "mailList": "邮件列表",
+    "selectAllMessages": "全选邮件（邮件列表中）",
     "fixedBinding": "此快捷键不可修改",
     "title": "键盘快捷键",
     "general": "通用",

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Ctrl+A (⌘A on macOS) in the mail list selects every loaded message (#143).
+
 ### Fixed
 
 - Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP; HTTPS is still required for public addresses (#141).

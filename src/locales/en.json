@@ -557,6 +557,8 @@
   "shortcuts": {
     "compose": "Compose",
     "composeSend": "Send message (in compose)",
+    "mailList": "Mail list",
+    "selectAllMessages": "Select all messages (in the mail list)",
     "fixedBinding": "This shortcut can't be changed",
     "title": "Keyboard shortcuts",
     "general": "General",

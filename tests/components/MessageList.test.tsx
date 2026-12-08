@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Folder, MessageSummary } from "../../src/lib/api";
 import { useMailStore } from "../../src/stores/mail.store";
+import { DEFAULT_BINDINGS, useShortcutStore } from "../../src/stores/shortcut.store";
 import { BATCH_MOVE_EVENT } from "../../src/lib/vimKeys";
 
 const mocks = vi.hoisted(() => ({
@@ -624,6 +625,43 @@ describe("MessageList", () => {
     expect(onSelectMessage).toHaveBeenLastCalledWith("m-2");
     fireEvent.keyDown(screen.getAllByRole("option")[1], { key: "End" });
     expect(onSelectMessage).toHaveBeenLastCalledWith("m-3");
+  });
+
+  it("selects every loaded message with Ctrl+A or ⌘A from the list (#143)", () => {
+    const onSelectMessage = vi.fn();
+    const messages = ["m-1", "m-2", "m-3"].map(makeMessage);
+    render(<MessageList messages={messages} selectedMessageId="m-2" onSelectMessage={onSelectMessage} loading={false} />);
+    const row = screen.getAllByRole("option")[1];
+    row.focus();
+
+    // false: the browser's own select-all (page text) was prevented.
+    expect(fireEvent.keyDown(row, { key: "a", ctrlKey: true })).toBe(false);
+    let state = useMailStore.getState();
+    expect(state.batchMode).toBe(true);
+    expect([...state.selectedMessageIds].sort()).toEqual(["m-1", "m-2", "m-3"]);
+
+    act(() => useMailStore.setState({ batchMode: false, selectedMessageIds: new Set() }));
+    expect(fireEvent.keyDown(screen.getAllByRole("option")[0], { key: "A", metaKey: true })).toBe(false);
+    state = useMailStore.getState();
+    expect(state.batchMode).toBe(true);
+    expect(state.selectedMessageIds.size).toBe(3);
+    expect(onSelectMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves Ctrl+A alone with Shift, or when the user bound it to an action", () => {
+    render(<MessageList messages={["m-1", "m-2"].map(makeMessage)} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />);
+    const row = screen.getAllByRole("option")[0];
+
+    expect(fireEvent.keyDown(row, { key: "A", ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(useMailStore.getState().batchMode).toBe(false);
+
+    useShortcutStore.setState({ bindings: { ...DEFAULT_BINDINGS, "archive-message": "Ctrl+A" } });
+    try {
+      expect(fireEvent.keyDown(row, { key: "a", ctrlKey: true })).toBe(true);
+      expect(useMailStore.getState().batchMode).toBe(false);
+    } finally {
+      useShortcutStore.setState({ bindings: { ...DEFAULT_BINDINGS } });
+    }
   });
 
   it("toggles rows into a selection with Cmd/Ctrl-click and selects ranges with Shift-click", () => {
