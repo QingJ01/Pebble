@@ -216,8 +216,24 @@ export default function MessageList({
     const target = event.target as HTMLElement;
     const onRow = target === event.currentTarget || target.getAttribute("role") === "option";
     if (!onRow || event.altKey) return;
-    const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     const bindings = useShortcutStore.getState().bindings;
+    // Ctrl/⌘+A selects every loaded message, like the toolbar's Select all
+    // (#143). Only from the list: in the reader it still selects text, and a
+    // user shortcut on the same keys wins. Layouts without Latin letters
+    // (Cyrillic, Greek…) use the physical A key, as the browser's own
+    // select-all does; on AZERTY that key types Q, so Latin keys go by `key`.
+    const letter = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code === "KeyA" ? "a" : "";
+    if (
+      (event.ctrlKey || event.metaKey) && !event.shiftKey && letter === "a"
+      && !Object.values(bindings).some((keys) => matchesBinding(event, keys))
+    ) {
+      event.preventDefault();
+      if (messageIds.length > 0) {
+        useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(messageIds) });
+      }
+      return;
+    }
+    const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     let next: number | null = null;
     if (event.key === "ArrowDown" || matchesBinding(event, bindings["next-message"])) next = current + 1;
     else if (event.key === "ArrowUp" || matchesBinding(event, bindings["prev-message"])) next = current - 1;
