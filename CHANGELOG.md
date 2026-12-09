@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Added a portable Windows build, `Pebble_<version>_x64-portable.zip`: unzip and run `Pebble.exe`, no installer needed (#146).
+- The reading pane toolbar can be customized: right-click it, use Customize toolbar… in its More menu, or go to Settings → Appearance to hide Reply all, Forward, Star, Archive, Move or Add to kanban. Hidden buttons stay in the More menu (#144).
+- Ctrl+A (⌘A on macOS) in the mail list selects every loaded message (#143).
+
+### Fixed
+
+- Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP; HTTPS is still required for public addresses (#141).
+- With several messages selected, the "N selected" label no longer runs under the action icons in a narrow mail list (#142).
+
 ## [0.2.1] - 2026-11-27
 
 ### Added

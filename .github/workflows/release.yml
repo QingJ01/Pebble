@@ -179,6 +179,19 @@ jobs:
             Copy-Item -Path $installer.FullName -Destination $artifactDir
           }
 
+          # Portable zip (#146): the same executable the installer ships (the
+          # frontend is embedded), plus a short README. Data stays in the
+          # usual app-data folder unless the user adds a pebble-profile folder.
+          $exe = "target/release/pebble.exe"
+          if (-not (Test-Path -Path $exe -PathType Leaf)) {
+            throw "No Pebble executable found at $exe."
+          }
+          $portableDir = Join-Path $env:RUNNER_TEMP "pebble-portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item -Path $exe -Destination (Join-Path $portableDir "Pebble.exe")
+          Copy-Item -Path "src-tauri/portable/README.txt" -Destination (Join-Path $portableDir "README.txt")
+          Compress-Archive -Path (Join-Path $portableDir "*") -DestinationPath (Join-Path $artifactDir "Pebble_$($env:PEBBLE_VERSION)_x64-portable.zip")
+
           Get-ChildItem -Path $artifactDir -File | ForEach-Object {
             $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ascii
@@ -554,18 +567,19 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           windows=(release-artifacts/*.exe)
+          windows_portable=(release-artifacts/*-portable.zip)
           appimages=(release-artifacts/*.AppImage)
           debs=(release-artifacts/*.deb)
           rpms=(release-artifacts/*.rpm)
           macos_arm=(release-artifacts/*-arm64.dmg)
           macos_x64=(release-artifacts/*-x64.dmg)
           checksums=(release-artifacts/*.sha256)
-          if (( ${#windows[@]} == 0 || ${#appimages[@]} == 0 || ${#debs[@]} == 0 || ${#rpms[@]} == 0 || ${#macos_arm[@]} == 0 || ${#macos_x64[@]} == 0 )); then
+          if (( ${#windows[@]} == 0 || ${#windows_portable[@]} == 0 || ${#appimages[@]} == 0 || ${#debs[@]} == 0 || ${#rpms[@]} == 0 || ${#macos_arm[@]} == 0 || ${#macos_x64[@]} == 0 )); then
             echo "Incomplete platform artifact set." >&2
             find release-artifacts -maxdepth 1 -type f -printf '%f\n' | sort
             exit 1
           fi
-          expected_checksums=$((${#windows[@]} + ${#appimages[@]} + ${#debs[@]} + ${#rpms[@]} + ${#macos_arm[@]} + ${#macos_x64[@]}))
+          expected_checksums=$((${#windows[@]} + ${#windows_portable[@]} + ${#appimages[@]} + ${#debs[@]} + ${#rpms[@]} + ${#macos_arm[@]} + ${#macos_x64[@]}))
           if (( ${#checksums[@]} != expected_checksums )); then
             echo "Expected $expected_checksums checksums, found ${#checksums[@]}." >&2
             exit 1

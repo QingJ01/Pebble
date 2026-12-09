@@ -6,6 +6,8 @@ import type { BackgroundImageFit, HtmlMailDarkMode, Language, SidebarStyle, Them
 import { backgroundImageUrl, deleteBackgroundImage, importBackgroundImage } from "@/lib/backgroundImage";
 import { formatError } from "@/lib/extractErrorMessage";
 import Button from "@/components/ui/Button";
+import Checkbox from "@/components/ui/Checkbox";
+import { READER_TOOLBAR_ACTIONS, READER_TOOLBAR_LABELS } from "@/lib/readerToolbar";
 import { OptionCard, OptionCardGroup, SettingsList, SettingsListRow, SettingsSection } from "./SettingsLayout";
 
 const THEMES: { id: Theme; labelKey: string; descKey: string }[] = [
@@ -76,6 +78,8 @@ export default function AppearanceTab() {
   const setBackgroundImageFit = useUIStore((s) => s.setBackgroundImageFit);
   const setBackgroundImageOpacity = useUIStore((s) => s.setBackgroundImageOpacity);
   const clearBackgroundImage = useUIStore((s) => s.clearBackgroundImage);
+  const readerToolbarHidden = useUIStore((s) => s.readerToolbarHidden);
+  const setReaderToolbarActionHidden = useUIStore((s) => s.setReaderToolbarActionHidden);
 
   async function handleBackgroundFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
@@ -166,6 +170,25 @@ export default function AppearanceTab() {
             />
           ))}
         </OptionCardGroup>
+      </SettingsSection>
+
+      <SettingsSection
+        title={t("settings.readerToolbar", "Reading pane toolbar")}
+        description={t(
+          "settings.readerToolbarDesc",
+          "Buttons shown above an open message. Hidden ones stay in the More (…) menu; you can also right-click the toolbar to change this.",
+        )}
+      >
+        <div className="settings-checks">
+          {READER_TOOLBAR_ACTIONS.map((action) => (
+            <Checkbox
+              key={action}
+              checked={!readerToolbarHidden.includes(action)}
+              onChange={(event) => setReaderToolbarActionHidden(action, !event.target.checked)}
+              label={t(READER_TOOLBAR_LABELS[action].key, READER_TOOLBAR_LABELS[action].fallback)}
+            />
+          ))}
+        </div>
       </SettingsSection>
 
       <SettingsSection
