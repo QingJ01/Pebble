@@ -12,6 +12,8 @@
     "root": "Account root",
     "folder": "Folder",
     "chooseFolder": "Choose a folder",
+    "filterFolders": "Search folders",
+    "noMatches": "No folders match",
     "name": "Name",
     "cancel": "Cancel",
     "close": "Close",
