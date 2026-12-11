@@ -105,7 +105,7 @@ describe("macOS release configuration", () => {
 
     expect(ciWorkflow).toContain("windows-latest");
     expect(ciWorkflow).toContain("macos-15");
-    expect(ciWorkflow).toContain("ubuntu-latest");
+    expect(ciWorkflow).toContain("os: ubuntu-24.04");
     expect(ciWorkflow).toContain("Install Linux system dependencies");
     expect(ciWorkflow).toContain("pnpm ${{ matrix.build_script }}");
     expect(ciWorkflow).toContain("Upload Linux package artifacts");
@@ -162,8 +162,7 @@ describe("macOS release configuration", () => {
       "utf8",
     );
 
-    expect(releaseWorkflow).toContain("Linux Package Release");
-    expect(releaseWorkflow).toContain("runs-on: ubuntu-latest");
+    expect(releaseWorkflow).toMatch(/name: Linux Package Release\r?\n\s+runs-on: ubuntu-24\.04\b/);
     expect(releaseWorkflow).toContain("Install Linux system dependencies");
     expect(releaseWorkflow).toContain("pnpm build:linux");
     expect(releaseWorkflow).toContain("target/release/bundle/appimage");
