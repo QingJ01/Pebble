@@ -19,6 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - IMAP accounts keep retrying when the first connection fails, for example when Pebble starts with Windows before the network or a proxy is ready. Before, such an account only synced once the window was opened, so mail that arrived meanwhile showed up without a notification (#152).
 - On IMAP servers that accept IDLE but don't report new mail over it, new mail is found within about two minutes and notified, instead of waiting for the 15-minute full sync or for the window to be opened (#152).
 
+### Security
+
+- Updated the SMTP library lettre to 0.11.26, which fixes injecting SMTP commands or mail headers through line breaks, and slow handling of very long line endings (RUSTSEC-2026-0666, -0668, -0669).
+
 ## [0.2.1] - 2026-11-27
 
 ### Added
