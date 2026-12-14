@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listFolders } from "@/lib/api";
 import { getMailMoveContext, type MailMoveResult } from "@/lib/folders-api";
 import { clearMovedSelection, crossesLocalBoundary, folderTree, gmailMutableFolder, invalidateFolderViews, isMoveDestination } from "@/lib/folderManagement";
-import { folderIdsForSelection } from "@/lib/folderAggregation";
+import { folderIdsForSelection, folderLabel } from "@/lib/folderAggregation";
 import { formatError } from "@/lib/extractErrorMessage";
 import { moveMessagesWithUndo } from "@/hooks/mutations/mailActions";
 import Button from "./ui/Button";
@@ -82,9 +82,11 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const query = filter.trim().toLowerCase();
-  // Live filter: a folder matches when the query appears anywhere in its path.
+  // Live filter: a folder matches when the query appears anywhere in its path or in the
+  // name the sidebar shows for it (the localized "Spam" for an IMAP "Junk"), which is listed.
   const destinations = folderTree(folders.filter((f) => isMoveDestination(f, context?.provider)))
-    .filter(({path}) => path.toLowerCase().includes(query));
+    .map((entry) => ({...entry, label: entry.folder.role ? folderLabel(entry.folder, t) : entry.path}))
+    .filter(({path,label}) => path.toLowerCase().includes(query) || label.toLowerCase().includes(query));
   const blocked = busy || loading || !!hasError || !!result || !!unsupportedSource || (needsSource && !sourceId);
   const targetDisabled = (folder: typeof folders[number]) => blocked || ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
   const usable = (i: number) => !!destinations[i] && !targetDisabled(destinations[i].folder);
@@ -142,9 +144,9 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
           if (activeIndex >= 0) void move(destinations[activeIndex].folder);
         }}/></label>
       <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker">
-        {destinations.map(({folder,path},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
+        {destinations.map(({folder,label},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
           className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActive(i);}} onClick={() => void move(folder)}>
-          {bold(path)}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}
+          {bold(label)}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}
         </div>)}
         {!loading && !destinations.length && <div className="folder-picker__empty">{t("folderManagement.noMatches", "No folders match")}</div>}
       </div>

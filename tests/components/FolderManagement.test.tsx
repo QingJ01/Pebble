@@ -14,7 +14,9 @@ import zh from "../../src/locales/folders.zh.json";
 
 vi.mock("../../src/lib/api", () => ({ listFolders: vi.fn() }));
 vi.mock("../../src/lib/folders-api", () => ({ createMailFolder: vi.fn(), renameMailFolder: vi.fn(), renameMailFolderNamespace:vi.fn(), getMailMoveContext: vi.fn(), moveMailMessages: vi.fn(), getMailFolderParents: vi.fn() }));
+const labels = vi.hoisted(() => ({} as Record<string, string>));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, options?: string | Record<string, unknown>) => {
+  if (labels[key]) return labels[key];
   if (typeof options === "string") return options;
   if (options?.defaultValue) return String(options.defaultValue).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(options[name]));
   return key;
@@ -34,7 +36,7 @@ beforeEach(() => {
   vi.mocked(getMailMoveContext).mockResolvedValue({provider:"imap",folder_ids_by_message:{m1:["source"],m2:["source"]}});
   vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1","m2"],failures:[]});
 });
-afterEach(() => {cleanup();client.clear();});
+afterEach(() => {cleanup();client.clear();for (const key of Object.keys(labels)) delete labels[key];});
 
 describe("folder management", () => {
   it("creates beneath the selected account/parent and closes only after success", async () => {
@@ -156,6 +158,16 @@ describe("Move To", () => {
     expect(highlighted?.getAttribute("aria-disabled")).toBe("false");
     fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source",highlighted?.textContent));
+  });
+  it("finds and lists special folders by their localized sidebar name as well as their path", async () => {
+    labels["sidebar.spam"]="垃圾邮件";const junk=folder("junk",{name:"Junk",role:"spam",is_system:true});
+    vi.mocked(listFolders).mockResolvedValue([source,target,junk]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"垃圾邮件"});
+    const search=screen.getByRole("combobox",{name:"Destination"});
+    fireEvent.change(search,{target:{value:"垃圾"}});const opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["垃圾邮件"]);expect(opts[0].querySelector("strong")?.textContent).toBe("垃圾");
+    fireEvent.change(search,{target:{value:"junk"}});expect(screen.getAllByRole("option").map((o)=>o.textContent)).toEqual(["垃圾邮件"]);
+    fireEvent.keyDown(search,{key:"Enter"});
+    await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","junk"));
   });
   it("Escape in the search box clears the text first, then closes the dialog", async () => {
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
