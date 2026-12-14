@@ -116,7 +116,8 @@
   box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
-.message-list-scroll:focus-within .message-list-row--cursor[aria-selected="false"] {
+/* Not while pressed: this selector outranks .message-list-row:active. */
+.message-list-scroll:focus-within .message-list-row--cursor[aria-selected="false"]:not(:active) {
   background-color: var(--color-fill-hover);
 }
 

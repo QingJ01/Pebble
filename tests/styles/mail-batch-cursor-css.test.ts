@@ -15,4 +15,8 @@ describe("mail list batch cursor (#147)", () => {
       expect(selector).toMatch(/^\.message-list-scroll:focus-within \.message-list-row--cursor/);
     }
   });
+
+  it("leaves the pressed colour to an unchecked cursor row", () => {
+    expect(css).toMatch(/\.message-list-row--cursor\[aria-selected="false"\]:not\(:active\)\s*\{[^}]*background-color:/);
+  });
 });
