@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The reading pane toolbar can be customized: right-click it, use Customize toolbar… in its More menu, or go to Settings → Appearance to hide Reply all, Forward, Star, Archive, Move or Add to kanban. Hidden buttons stay in the More menu (#144).
 - Ctrl+A (⌘A on macOS) in the mail list selects every loaded message (#143).
 
+### Changed
+
+- Linux packages are now named `pebble-mail`, because Fedora's Let's Encrypt ACME test server is also called `pebble` and `dnf upgrade` could replace Pebble with it. The command is now `pebble-mail`, and the downloads are `pebble-mail_<version>_amd64.AppImage`, `pebble-mail_<version>_amd64.deb` and `pebble-mail-<version>-1.x86_64.rpm`. The deb replaces the old `pebble` package by itself. On Fedora, install the new rpm, then remove `pebble` only if `rpm -qi pebble` shows the old Pebble mail client (version 0.x); see the README. Mail, settings and launch at login carry over, and so does Pebble as the default mail app once the old package is gone. If Pebble was pinned to your dock or taskbar, pin it again (#116).
+
 ### Fixed
 
 - Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP; HTTPS is still required for public addresses (#141).
