@@ -17,6 +17,22 @@ const SYSTEM_ROLE_NAMES: Record<FolderRole, string> = {
   spam: "Spam",
 };
 
+const ROLE_LABEL_KEYS: Record<FolderRole, string> = {
+  inbox: "sidebar.inbox",
+  sent: "sidebar.sent",
+  archive: "sidebar.archive",
+  drafts: "sidebar.drafts",
+  trash: "sidebar.trash",
+  spam: "sidebar.spam",
+};
+
+/** The name the sidebar shows: localized for role folders and the outbox, else the folder's own name. */
+export function folderLabel(folder: Folder, t: (key: string, fallback: string) => string): string {
+  if (folder.remote_id === "__local_outbox__") return t("sidebar.outbox", "Outbox");
+  const role = folder.role;
+  return role && ROLE_LABEL_KEYS[role] ? t(ROLE_LABEL_KEYS[role], SYSTEM_ROLE_NAMES[role]) : folder.name;
+}
+
 export function allAccountsFolderId(role: FolderRole): string {
   return `${ALL_ACCOUNTS_FOLDER_PREFIX}${role}`;
 }

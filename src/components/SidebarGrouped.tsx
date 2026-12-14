@@ -32,6 +32,7 @@ import { useFolderUnreadCountsForAccounts } from "../hooks/queries/useFolderUnre
 import {
   allAccountsFolderId,
   buildAllAccountsFolders,
+  folderLabel,
   sortFoldersForSidebar,
   unreadCountForFolder,
 } from "../lib/folderAggregation";
@@ -126,15 +127,6 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
   const { data: unreadCounts = {} } = useFolderUnreadCountsForAccounts(accountIds);
   const { handleContextMenu: handleSidebarContextMenu, overlay: folderManagementOverlay, openManager } = useSidebarFolderManagement({ accounts, folders, accountId: activeAccountId });
 
-  const ROLE_LABELS: Record<AccountGroupRole, string> = {
-    inbox: t("sidebar.inbox"),
-    sent: t("sidebar.sent"),
-    drafts: t("sidebar.drafts"),
-    spam: t("sidebar.spam"),
-    archive: t("sidebar.archive"),
-    trash: t("sidebar.trash"),
-  };
-
   const foldersByAccount = useMemo(() => {
     const byAccount = new Map<string, FolderType[]>();
     for (const folder of folders) {
@@ -215,11 +207,6 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
   }, []);
 
   const isOverviewActive = activeView === "inbox" && !activeAccountId;
-
-  function folderLabel(folder: FolderType) {
-    if (folder.remote_id === "__local_outbox__") return t("sidebar.outbox", "Outbox");
-    return folder.role ? ROLE_LABELS[folder.role] : folder.name;
-  }
 
   function folderIconFor(folder: FolderType) {
     return folder.role ? ROLE_ICONS[folder.role] : <Folder size={16} />;
@@ -328,7 +315,7 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
               items={entries.map((folder) => ({
                 id: folder.id,
                 icon: folderIconFor(folder),
-                label: folderLabel(folder),
+                label: folderLabel(folder, t),
                 count: showUnread ? unreadCountForFolder(folder.id, accountFolders, unreadCounts) : undefined,
                 current: isAccountActive && activeFolderId === folder.id,
                 onSelect: () => handleFolderSelect(account.id, folder.id),
@@ -404,7 +391,7 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
                       const expanded = hasChildren && (expandedFolders[stateKey] ?? true);
                       const groupId = `sidebar-folders-${stateKey}`.replace(/\s/g, "_");
                       const folder = node.folder;
-                      const label = folder && (folder.role || folder.remote_id === "__local_outbox__") ? folderLabel(folder) : node.label;
+                      const label = folder && (folder.role || folder.remote_id === "__local_outbox__") ? folderLabel(folder, t) : node.label;
                       // A collapsed parent shows the unread total of everything inside it
                       const badge = !showUnread ? undefined
                         : hasChildren && !expanded ? totalForNode(node, unreadFor)
