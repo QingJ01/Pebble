@@ -134,7 +134,7 @@ describe("Move To", () => {
   it("disables current/device-only targets and excludes drafts, outbox and foreign accounts", async () => {
     vi.mocked(listFolders).mockResolvedValue([source,target,folder("local",{remote_id:"__local_archive__"}),folder("drafts",{role:"drafts"}),folder("outbox",{remote_id:"__local_outbox__"})]);
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));
-    const current=await screen.findByRole("option",{name:"source"});expect(current.getAttribute("aria-disabled")).toBe("true");
+    const current=await screen.findByRole("option",{name:"source"});await waitFor(()=>expect(screen.getByRole("option",{name:"target"}).getAttribute("aria-disabled")).toBe("false"));expect(current.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByRole("option",{name:/local \(On this device\)/}).getAttribute("aria-disabled")).toBe("true");expect(screen.queryByRole("option",{name:"drafts"})).toBeNull();expect(screen.queryByRole("option",{name:"outbox"})).toBeNull();
   });
   it("live-filters destinations by any part of the path and Enter moves to the highlighted match", async () => {
