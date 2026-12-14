@@ -40,6 +40,36 @@ function scrollToEmailFragment(root: ShadowRoot, fragment: string) {
 const PLAIN_TEXT_RE =
   /^\s*<pre class="pebble-plain-text-email">(?:[^<]|<a href="[^"]*" target="_blank" rel="noopener noreferrer">[^<]*<\/a>)*<\/pre>\s*$/;
 
+// The backend carries the source <body>'s class, style, dir and lang on a
+// `<div class="pebble-email-body">` around the whole mail.
+const BODY_WRAPPER_CLASS = "pebble-email-body";
+const BODY_WRAPPER_ATTRIBUTES = ["class", "style", "dir", "lang"];
+
+/**
+ * Moves the backend's body wrapper onto the synthesized <body> and drops the
+ * div, so `body.foo` / `body[dir=rtl]` rules, the body's inline style and the
+ * full-height fallback below match as they would in a browser. Anything but a
+ * lone wrapper (next to the mail's <style>/<link>) is left alone.
+ */
+function unwrapBackendBodyWrapper(mailBody: HTMLElement) {
+  let wrapper: Element | null = null;
+  for (const node of Array.from(mailBody.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()) continue;
+    if (node instanceof Element && (node.localName === "style" || node.localName === "link")) continue;
+    if (wrapper || !(node instanceof Element) || node.localName !== "div") return;
+    wrapper = node;
+  }
+  if (!wrapper?.classList.contains(BODY_WRAPPER_CLASS)) return;
+  if (Array.from(wrapper.attributes).some((attr) => !BODY_WRAPPER_ATTRIBUTES.includes(attr.name))) return;
+
+  wrapper.classList.remove(BODY_WRAPPER_CLASS);
+  for (const name of BODY_WRAPPER_ATTRIBUTES) {
+    const value = wrapper.getAttribute(name)?.trim();
+    if (value) mailBody.setAttribute(name, value);
+  }
+  wrapper.replaceWith(...Array.from(wrapper.childNodes));
+}
+
 export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const isDark = useDocumentIsDark();
@@ -188,6 +218,7 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
     // createElement.
     const mailBody = document.createElement("body");
     mailBody.innerHTML = safeHtml;
+    unwrapBackendBodyWrapper(mailBody);
     content.append(mailBody);
     if (!isPlainText && darkMode === "auto" && !darkenSimpleEmail(content)) {
       content.removeAttribute("data-dark-mode");
