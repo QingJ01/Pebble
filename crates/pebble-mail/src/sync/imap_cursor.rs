@@ -335,6 +335,13 @@ pub(super) fn is_retryable_imap_connection_error(error: &PebbleError) -> bool {
         || lower == "not connected"
 }
 
+/// Whether a failed first connection is worth retrying: the network, DNS or
+/// a proxy may come up later (common right after login). A rejected login
+/// is not retried, so a wrong password can't lock the account.
+pub(super) fn is_retryable_startup_connect_error(error: &PebbleError) -> bool {
+    matches!(error, PebbleError::Network(_))
+}
+
 pub(super) fn is_missing_imap_mailbox_error(error: &PebbleError) -> bool {
     let PebbleError::Network(message) = error else {
         return false;

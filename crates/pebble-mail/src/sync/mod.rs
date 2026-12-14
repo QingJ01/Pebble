@@ -60,7 +60,9 @@ use crate::imap::{
 };
 use crate::parser::{parse_raw_email, AttachmentData, ParsedMessage};
 use crate::provider::imap_provider::ImapMailProvider;
-use crate::realtime_policy::{RealtimePollPolicy, RealtimeRuntimeState, SyncTrigger};
+use crate::realtime_policy::{
+    RealtimeContext, RealtimePollPolicy, RealtimeRuntimeState, SyncTrigger,
+};
 use crate::reconcile;
 use crate::thread::{
     apply_thread_merge_to_mappings, compute_thread_id, merge_thread_aliases, thread_merge_aliases,
@@ -145,6 +147,10 @@ pub struct SyncConfig {
     pub reconcile_interval_secs: u64,
     /// How many messages to fetch on initial sync.
     pub initial_fetch_limit: u32,
+    /// While IMAP IDLE is active, how often to also check the inbox for new
+    /// mail directly, in seconds: some servers accept IDLE but never report
+    /// new mail, and a dead IDLE connection can go unnoticed (#152).
+    pub idle_check_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
@@ -153,6 +159,7 @@ impl Default for SyncConfig {
             poll_interval_secs: 15,
             reconcile_interval_secs: 900,
             initial_fetch_limit: 200,
+            idle_check_interval_secs: 120,
         }
     }
 }
@@ -165,6 +172,21 @@ impl SyncConfig {
 
 fn imap_poll_policy(config: &SyncConfig) -> RealtimePollPolicy {
     RealtimePollPolicy::from_foreground_interval_secs(config.poll_interval_secs)
+}
+
+/// Delay before the IMAP worker's next inbox check. With an IDLE watcher
+/// running (`idle_check` is set) the check is only a safety net, so it waits
+/// at least that long; failures still back off as usual.
+fn imap_inbox_check_delay(
+    policy: &RealtimePollPolicy,
+    ctx: RealtimeContext,
+    idle_check: Option<Duration>,
+) -> Duration {
+    let delay = policy.next_delay(ctx);
+    match idle_check {
+        Some(floor) => delay.max(floor),
+        None => delay,
+    }
 }
 
 fn first_reconcile_deadline(now: Instant, interval: Duration) -> Instant {

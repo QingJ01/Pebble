@@ -113,16 +113,49 @@ impl SyncWorker {
         config: SyncConfig,
         trigger_rx: Option<mpsc::UnboundedReceiver<SyncTrigger>>,
     ) {
-        // Connect and do initial sync
-        if let Err(e) = self.provider.connect().await {
-            error!(
-                "Failed to connect for account {}: {}",
-                self.base.account_id, e
-            );
-            self.base
-                .emit_error("connection", &format!("Failed to connect: {}", e));
-            self.base.emit_sync_error("connection", &e.to_string());
-            return;
+        let mut stop_rx = self.stop_rx.clone();
+        let mut trigger_rx = trigger_rx;
+        let mut runtime = RealtimeRuntimeState::new(Duration::from_secs(60), Instant::now());
+
+        // Connect and do initial sync. A long-running worker retries a
+        // network failure with backoff: at login the network, DNS or a local
+        // proxy is often not ready yet, and a worker that gave up here left
+        // the account unsynced until the window was focused again, so mail
+        // that arrived meanwhile never notified (#152). A rejected login,
+        // or a one-shot sync, still ends the worker here.
+        let mut connect_backoff = SyncBackoff::new();
+        let startup = connect_until_ready(
+            || self.provider.connect(),
+            |error| {
+                error!(
+                    "Failed to connect for account {}: {}",
+                    self.base.account_id, error
+                );
+                self.base
+                    .emit_error("connection", &format!("Failed to connect: {}", error));
+                self.base.emit_sync_error("connection", &error.to_string());
+                if config.manual_only() || !is_retryable_startup_connect_error(error) {
+                    return None;
+                }
+                let delay = connect_backoff.record_failure();
+                info!(
+                    "Retrying IMAP connection for account {} in {:?}",
+                    self.base.account_id, delay
+                );
+                Some(delay)
+            },
+            &mut stop_rx,
+            &mut trigger_rx,
+            &mut runtime,
+        )
+        .await;
+        match startup {
+            StartupConnect::Connected => {}
+            StartupConnect::GaveUp => return,
+            StartupConnect::Stopped => {
+                info!("Sync worker stopping for account {}", self.base.account_id);
+                return;
+            }
         }
 
         self.base.emit_sync_started("initial");
@@ -186,11 +219,8 @@ impl SyncWorker {
             );
         }
 
-        let mut stop_rx = self.stop_rx.clone();
         let mut last_exists: Option<crate::idle::MailboxUidState> = None;
         let mut backoff = SyncBackoff::new();
-        let mut trigger_rx = trigger_rx;
-        let mut runtime = RealtimeRuntimeState::new(Duration::from_secs(60), Instant::now());
         let (idle_trigger_tx, mut idle_trigger_rx) = mpsc::unbounded_channel();
         let mut idle_watcher = None;
 
@@ -226,19 +256,26 @@ impl SyncWorker {
         }
         drop(idle_trigger_tx);
         let mut idle_watcher_active = idle_watcher.is_some();
+        // The inbox check below also runs while IDLE is active, less often:
+        // a server that accepts IDLE but never reports new mail, or an IDLE
+        // connection that died quietly, used to leave new mail waiting for
+        // the 15-minute reconcile or for the window to be focused, and mail
+        // synced while the window has focus does not notify (#152).
+        let idle_check_interval = Duration::from_secs(config.idle_check_interval_secs);
         let mut polling_baseline_trusted = false;
-        if !idle_watcher_active
-            && can_seed_imap_polling_baseline_after_startup(initial_sync_succeeded)
-        {
+        if can_seed_imap_polling_baseline_after_startup(initial_sync_succeeded) {
             polling_baseline_trusted = self.refresh_inbox_local_uid_baseline(&mut last_exists);
         }
 
         loop {
-            let next_poll_delay =
-                poll_policy.next_delay(runtime.context(backoff.failure_count(), Instant::now()));
+            let next_poll_delay = imap_inbox_check_delay(
+                &poll_policy,
+                runtime.context(backoff.failure_count(), Instant::now()),
+                idle_watcher_active.then_some(idle_check_interval),
+            );
 
             tokio::select! {
-                _ = tokio::time::sleep(next_poll_delay), if !idle_watcher_active => {
+                _ = tokio::time::sleep(next_poll_delay) => {
                     if backoff.is_circuit_open() {
                         warn!(
                             "Circuit open for account {} ({} consecutive failures); attempting half-open poll after scheduled delay",
@@ -273,6 +310,12 @@ impl SyncWorker {
                     if let Some(inbox) = folders.iter().find(|f| f.role == Some(pebble_core::FolderRole::Inbox)) {
                         match crate::idle::check_for_changes_with_idle(self.provider.inner(), &inbox.remote_id, &mut last_exists, false).await {
                             Ok(crate::idle::IdleEvent::NewMail) => {
+                                if idle_watcher_active {
+                                    info!(
+                                        "Inbox check found new mail for account {} that IMAP IDLE did not report",
+                                        self.base.account_id
+                                    );
+                                }
                                 if let Err(e) = self.poll_new_messages().await {
                                     warn!("Poll error for account {}: {}", self.base.account_id, e);
                                     self.base.emit_error("poll", &format!("Poll error: {}", e));
@@ -352,6 +395,8 @@ impl SyncWorker {
                                 backoff.record_failure();
                             } else {
                                 backoff.record_success();
+                                polling_baseline_trusted =
+                                    self.refresh_inbox_local_uid_baseline(&mut last_exists);
                             }
                         }
                         None => {
@@ -408,10 +453,8 @@ impl SyncWorker {
                                 backoff.record_failure();
                             } else {
                                 backoff.record_success();
-                                if !idle_watcher_active {
-                                    polling_baseline_trusted =
-                                        self.refresh_inbox_local_uid_baseline(&mut last_exists);
-                                }
+                                polling_baseline_trusted =
+                                    self.refresh_inbox_local_uid_baseline(&mut last_exists);
                             }
                         }
                         None => {
@@ -431,10 +474,8 @@ impl SyncWorker {
                         continue;
                     } else {
                         backoff.record_success();
-                        if !idle_watcher_active {
-                            polling_baseline_trusted =
-                                self.refresh_inbox_local_uid_baseline(&mut last_exists);
-                        }
+                        polling_baseline_trusted =
+                            self.refresh_inbox_local_uid_baseline(&mut last_exists);
                     }
                     let folders = match self.base.store.list_folders(&self.base.account_id) {
                         Ok(f) => f,
@@ -472,5 +513,61 @@ impl SyncWorker {
         }
         let _ = self.provider.disconnect().await;
         let _ = self.idle_provider.disconnect().await;
+    }
+}
+
+/// How the first connection of an IMAP worker ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartupConnect {
+    Connected,
+    /// `on_failure` declined to retry (a rejected login, a one-shot sync).
+    GaveUp,
+    Stopped,
+}
+
+/// Connect, retrying after each failure for as long as `on_failure` returns
+/// a delay. A trigger that asks to sync now (window focus, network back,
+/// Sync now) cuts the wait short; the stop signal ends it.
+pub(super) async fn connect_until_ready<Fut>(
+    mut connect: impl FnMut() -> Fut,
+    mut on_failure: impl FnMut(&PebbleError) -> Option<Duration>,
+    stop_rx: &mut watch::Receiver<bool>,
+    trigger_rx: &mut Option<mpsc::UnboundedReceiver<SyncTrigger>>,
+    runtime: &mut RealtimeRuntimeState,
+) -> StartupConnect
+where
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    loop {
+        if *stop_rx.borrow() {
+            return StartupConnect::Stopped;
+        }
+        let error = match connect().await {
+            Ok(()) => return StartupConnect::Connected,
+            Err(error) => error,
+        };
+        let Some(delay) = on_failure(&error) else {
+            return StartupConnect::GaveUp;
+        };
+        let retry_at = tokio::time::Instant::now() + delay;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(retry_at) => break,
+                Ok(()) = stop_rx.changed() => {
+                    if *stop_rx.borrow() {
+                        return StartupConnect::Stopped;
+                    }
+                }
+                trigger = recv_sync_trigger(trigger_rx) => match trigger {
+                    Some(trigger) => {
+                        runtime.record_trigger(trigger, Instant::now());
+                        if trigger.should_sync_now() {
+                            break;
+                        }
+                    }
+                    None => *trigger_rx = None,
+                },
+            }
+        }
     }
 }
