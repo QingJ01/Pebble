@@ -143,7 +143,8 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (activeIndex >= 0) void move(destinations[activeIndex].folder);
         }}/></label>
-      <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker">
+      {/* Clicks in the list (a disabled row, the empty line) must not take focus from the search box. */}
+      <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker" onMouseDown={(e) => e.preventDefault()}>
         {destinations.map(({folder,label},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
           className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActive(i);}} onClick={() => void move(folder)}>
           {bold(label)}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}

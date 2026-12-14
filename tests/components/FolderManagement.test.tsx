@@ -177,7 +177,10 @@ describe("Move To", () => {
   });
   it("focuses the search box on open and returns focus to the Move button on close", async () => {
     mount(<MoveToButton messages={[messages[0]]}/>);const trigger=screen.getByRole("button",{name:"Move to folder"});trigger.focus();fireEvent.click(trigger);
-    await screen.findByRole("option",{name:"target"});expect(document.activeElement).toBe(screen.getByRole("combobox",{name:"Destination"}));
+    await screen.findByRole("option",{name:"target"});const search=screen.getByRole("combobox",{name:"Destination"});expect(document.activeElement).toBe(search);
+    // Pressing on a disabled row or the empty line must not move focus off the search box (default prevented).
+    expect(fireEvent.mouseDown(screen.getByRole("option",{name:"source"}))).toBe(false);
+    fireEvent.change(search,{target:{value:"zzz"}});expect(fireEvent.mouseDown(screen.getByText("No folders match"))).toBe(false);
     fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
     expect(screen.queryByRole("dialog")).toBeNull();expect(document.activeElement).toBe(trigger);
   });
