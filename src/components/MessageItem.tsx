@@ -27,6 +27,8 @@ interface Props {
   message: MessageSummary;
   labels?: Label[];
   isSelected: boolean;
+  /** Keyboard cursor row while picking messages (batch mode), shown apart from the checked rows. */
+  isCursor?: boolean;
   /** Row click. Receives the mouse event so lists can handle ⌘/Ctrl/Shift-click. */
   onClick: (event?: React.MouseEvent) => void;
   /** Enter on the row. Defaults to onClick. */
@@ -56,7 +58,7 @@ function recipientLabel(addresses: EmailAddress[]): string {
 const MAX_INLINE_LABELS = 2;
 
 function MessageItem({
-  message, labels = [], isSelected, onClick, onOpen, onToggleStar, batchMode, batchSelected,
+  message, labels = [], isSelected, isCursor, onClick, onOpen, onToggleStar, batchMode, batchSelected,
   onToggleBatchSelect, spamFolderId, folderRole, account, tabIndex = 0, onRowFocus,
 }: Props) {
   const { t, i18n } = useTranslation();
@@ -201,7 +203,7 @@ function MessageItem({
 
   return (
     <div
-      className={`message-list-row${message.is_read ? "" : " message-list-row--unread"}`}
+      className={`message-list-row${message.is_read ? "" : " message-list-row--unread"}${isCursor ? " message-list-row--cursor" : ""}`}
       onClick={(event) => onClick(event)}
       onContextMenu={menu.openFromMouse}
       tabIndex={tabIndex}
