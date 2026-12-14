@@ -689,14 +689,25 @@ pub fn run() {
             if let Err(e) = setup_tray(app) {
                 tracing::warn!("Failed to create system tray icon: {e}");
             }
-            // Re-register an enabled autostart entry so it launches this binary:
-            // it still points at /usr/bin/pebble after the pebble-mail rename.
+            // Point the autostart entry at this binary when it still names the
+            // pre-rename /usr/bin/pebble or a program that is gone. Rewriting it
+            // otherwise would drop a desktop's "disabled" marker, or take it over
+            // from another install.
             #[cfg(target_os = "linux")]
             {
                 use tauri_plugin_autostart::ManagerExt;
-                let autolaunch = app.autolaunch();
-                if autolaunch.is_enabled().unwrap_or(false) {
-                    if let Err(e) = autolaunch.enable() {
+                let stale = app
+                    .path()
+                    .home_dir()
+                    .ok()
+                    .and_then(|home| {
+                        std::fs::read_to_string(linux_migration::autostart_entry(&home)).ok()
+                    })
+                    .is_some_and(|entry| {
+                        linux_migration::autostart_entry_is_stale(&entry, std::path::Path::exists)
+                    });
+                if stale {
+                    if let Err(e) = app.autolaunch().enable() {
                         tracing::warn!("Failed to refresh the autostart entry: {e}");
                     }
                 }

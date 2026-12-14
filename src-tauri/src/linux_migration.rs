@@ -6,7 +6,7 @@
 //! that read the real environment are Linux-only.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MAILTO: &str = "x-scheme-handler/mailto";
@@ -135,11 +135,77 @@ fn migrate_mailto_default_in(
     }
 }
 
+/// The autostart entry tauri-plugin-autostart manages with `.app_name("Pebble")`
+/// (lib.rs): auto-launch 0.6 writes `<home>/.config/autostart/<app_name>.desktop`,
+/// ignoring `$XDG_CONFIG_HOME`.
+pub fn autostart_entry(home: &Path) -> PathBuf {
+    home.join(".config/autostart/Pebble.desktop")
+}
+
+/// The binary of the packages before the rename. This build never uses it: it's
+/// gone, about to be removed, or Fedora's unrelated ACME test server (#114).
+const OLD_BINARY: &str = "/usr/bin/pebble";
+
+/// Whether an autostart entry should be rewritten to launch the running binary.
+/// auto-launch rewrites the whole file, so that's only done when the entry
+/// still launches the old `/usr/bin/pebble`, or a program that is gone (say, a
+/// deleted AppImage). An entry the desktop marked as disabled (`Hidden=true`,
+/// `X-GNOME-Autostart-enabled=false`…) is left alone, and so is one that still
+/// works, whichever install it launches.
+pub fn autostart_entry_is_stale(entry: &str, exists: impl Fn(&Path) -> bool) -> bool {
+    let mut in_entry = true;
+    let mut exec = None;
+    for line in entry.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !in_entry {
+            continue;
+        }
+        let (key, value) = (key.trim(), value.trim());
+        let disabled = if key == "Hidden" {
+            value.eq_ignore_ascii_case("true")
+        } else if key.starts_with("X-") && key.ends_with("-Autostart-enabled") {
+            value.eq_ignore_ascii_case("false")
+        } else {
+            false
+        };
+        if disabled {
+            return false;
+        }
+        if key == "Exec" {
+            exec = Some(value);
+        }
+    }
+    exec.is_some_and(|exec| exec_program_is_stale(exec, &exists))
+}
+
+/// Whether an `Exec` value starts with `/usr/bin/pebble`, or with an absolute
+/// program path that doesn't exist. auto-launch writes `Exec=<path> <args>`
+/// unquoted, so a path with spaces (an AppImage in `~/My Apps`) is also tried
+/// whole.
+fn exec_program_is_stale(exec: &str, exists: &impl Fn(&Path) -> bool) -> bool {
+    let (program, whole) = match exec.strip_prefix('"') {
+        Some(quoted) => (quoted.split('"').next().unwrap_or_default(), None),
+        None => (
+            exec.split_whitespace().next().unwrap_or_default(),
+            Some(exec),
+        ),
+    };
+    program == OLD_BINARY
+        || (program.starts_with('/')
+            && !exists(Path::new(program))
+            && !whole.is_some_and(|whole| exists(Path::new(whole))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::path::Path;
 
     #[test]
     fn reads_the_mailto_default_only_from_default_applications() {
@@ -359,5 +425,114 @@ mod tests {
             assert!(!migrate_mailto_default_in(lookup(&env), no_xdg_mime));
         }
         assert_eq!(scratch.mailto_default().as_deref(), Some(OLD_DESKTOP));
+    }
+
+    #[test]
+    fn autostart_entry_is_the_one_auto_launch_writes() {
+        assert_eq!(
+            autostart_entry(Path::new("/home/u")),
+            Path::new("/home/u/.config/autostart/Pebble.desktop")
+        );
+    }
+
+    /// An entry as auto-launch 0.6 writes it for `app_name("Pebble")`.
+    fn auto_launch_entry(exec: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Pebble\n\
+             Comment=Pebble startup script\nExec={exec} \nStartupNotify=false\nTerminal=false"
+        )
+    }
+
+    fn only(paths: &'static [&'static str]) -> impl Fn(&Path) -> bool {
+        move |path: &Path| paths.iter().any(|existing| path == Path::new(existing))
+    }
+
+    #[test]
+    fn refreshes_an_autostart_entry_whose_program_is_gone() {
+        let installed = only(&["/usr/bin/pebble-mail"]);
+        assert!(autostart_entry_is_stale(
+            &auto_launch_entry("/usr/bin/pebble"),
+            &installed
+        ));
+        assert!(autostart_entry_is_stale(
+            &auto_launch_entry("/home/u/Downloads/pebble-mail_0.2.2_amd64.AppImage"),
+            &installed
+        ));
+        assert!(autostart_entry_is_stale(
+            "[Desktop Entry]\nExec = \"/opt/Pebble Mail/pebble-mail\" --hidden\n",
+            &installed
+        ));
+    }
+
+    #[test]
+    fn refreshes_an_autostart_entry_for_the_old_binary_even_if_it_exists() {
+        // Fedora's ACME test server, or the old package not removed yet.
+        let installed = only(&["/usr/bin/pebble", "/usr/bin/pebble-mail"]);
+        assert!(autostart_entry_is_stale(
+            &auto_launch_entry("/usr/bin/pebble"),
+            &installed
+        ));
+        assert!(!autostart_entry_is_stale(
+            &format!("{}\nHidden=true\n", auto_launch_entry("/usr/bin/pebble")),
+            &installed
+        ));
+    }
+
+    #[test]
+    fn keeps_an_autostart_entry_that_still_works() {
+        let installed = only(&[
+            "/usr/bin/pebble-mail",
+            "/home/u/My Apps/pebble-mail.AppImage",
+        ]);
+        assert!(!autostart_entry_is_stale(
+            &auto_launch_entry("/usr/bin/pebble-mail"),
+            &installed
+        ));
+        // Another install's entry stays with it.
+        assert!(!autostart_entry_is_stale(
+            &auto_launch_entry("/home/u/My Apps/pebble-mail.AppImage"),
+            &installed
+        ));
+        assert!(!autostart_entry_is_stale(
+            "[Desktop Entry]\nExec=\"/home/u/My Apps/pebble-mail.AppImage\" %u\n",
+            &installed
+        ));
+        // Nothing to check: no Exec, or a bare command looked up on PATH.
+        assert!(!autostart_entry_is_stale(
+            "[Desktop Entry]\nName=Pebble\n",
+            &installed
+        ));
+        assert!(!autostart_entry_is_stale(
+            &auto_launch_entry("pebble"),
+            &installed
+        ));
+    }
+
+    #[test]
+    fn keeps_an_autostart_entry_the_desktop_disabled() {
+        let installed = only(&["/usr/bin/pebble-mail"]);
+        let stale = auto_launch_entry("/usr/bin/pebble");
+        for marker in [
+            "Hidden=true",
+            "X-GNOME-Autostart-enabled=false",
+            "X-MATE-Autostart-enabled=false",
+            "X-XFCE-Autostart-enabled = False",
+        ] {
+            assert!(
+                !autostart_entry_is_stale(&format!("{stale}\n{marker}\n"), &installed),
+                "{marker}"
+            );
+        }
+        // Markers that don't disable it, or that sit outside [Desktop Entry].
+        for other in [
+            "Hidden=false",
+            "X-GNOME-Autostart-enabled=true",
+            "[Desktop Action new]\nHidden=true",
+        ] {
+            assert!(
+                autostart_entry_is_stale(&format!("{stale}\n{other}\n"), &installed),
+                "{other}"
+            );
+        }
     }
 }
