@@ -378,7 +378,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
           <div className="reader-body__status">{t("common.translating", "Translating...")}</div>
         ) : bilingualMode && bilingualResult ? (
           (bilingualResult as TranslateResult & { _isHtml?: boolean })._isHtml ? (
-            <ShadowDomEmail html={bilingualResult.translated} />
+            <ShadowDomEmail html={bilingualResult.translated} privacyMode={privacyMode} />
           ) : (
             <pre className="reader-plain-text reader-plain-text--translated">
               {bilingualResult.translated}
@@ -387,7 +387,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
         ) : bilingualMode && !bilingualLoading ? (
           <div className="reader-body__status">{t("common.translationFailed", "Translation failed")}</div>
         ) : rendered && rendered.html ? (
-          <ShadowDomEmail html={rendered.html} />
+          <ShadowDomEmail html={rendered.html} privacyMode={privacyMode} />
         ) : (
           <pre className="reader-plain-text">
             {message.body_text}

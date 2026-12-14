@@ -1,6 +1,7 @@
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShadowDomEmail } from "@/components/ShadowDomEmail";
+import type { PrivacyMode } from "@/lib/api";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -182,6 +183,25 @@ describe("ShadowDomEmail", () => {
     const withSibling = await renderShadow('<div class="pebble-email-body" style="color:red"><p>a</p></div><p>b</p>');
     expect(withSibling.shadow.querySelector(".pebble-email-body")!.parentElement).toBe(withSibling.body);
     expect(withSibling.body.hasAttribute("style")).toBe(false);
+  });
+
+  it("collapses table borders only in Strict mode, which drops the mail's <style>", async () => {
+    const baseStyleFor = async (privacyMode?: PrivacyMode) => {
+      const { container, unmount } = render(
+        <ShadowDomEmail html="<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>" privacyMode={privacyMode} />,
+      );
+      const host = container.firstChild as HTMLDivElement | null;
+      await waitFor(() => expect(host?.shadowRoot?.querySelector("table")).not.toBeNull());
+      const baseStyle = host!.shadowRoot!.querySelector("style")!.textContent ?? "";
+      unmount();
+      return baseStyle;
+    };
+
+    expect(await baseStyleFor("Strict")).toContain("table { border-collapse: collapse; }");
+    expect(await baseStyleFor("LoadOnce")).not.toContain("border-collapse");
+    expect(await baseStyleFor("Off")).not.toContain("border-collapse");
+    expect(await baseStyleFor({ TrustSender: "a@example.com" })).not.toContain("border-collapse");
+    expect(await baseStyleFor()).not.toContain("border-collapse");
   });
 
   it("renders approved email CSS inside the shadow content", async () => {

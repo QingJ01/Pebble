@@ -1,6 +1,7 @@
 import { useRef, useLayoutEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openMailtoUrl } from "@/app/useMailtoOpen";
+import type { PrivacyMode } from "@/lib/api";
 import { sanitizeHtml } from "@/lib/sanitizeHtml";
 import { darkenSimpleEmail, FORCE_DARK_MEDIA_SELECTOR } from "@/lib/emailDarkMode";
 import { useUIStore } from "@/stores/ui.store";
@@ -19,6 +20,8 @@ function useDocumentIsDark() {
 interface ShadowDomEmailProps {
   html: string;
   className?: string;
+  /** The privacy mode `html` was rendered in. */
+  privacyMode?: PrivacyMode;
 }
 
 function scrollToEmailFragment(root: ShadowRoot, fragment: string) {
@@ -45,6 +48,10 @@ const PLAIN_TEXT_RE =
 const BODY_WRAPPER_CLASS = "pebble-email-body";
 const BODY_WRAPPER_ATTRIBUTES = ["class", "style", "dir", "lang"];
 
+// Strict mode drops every <style> of the mail, so tables that collapse their
+// borders in a head rule would show gaps between cells there.
+const STRICT_MODE_TABLE_RULE = "table { border-collapse: collapse; }";
+
 /**
  * Moves the backend's body wrapper onto the synthesized <body> and drops the
  * div, so `body.foo` / `body[dir=rtl]` rules, the body's inline style and the
@@ -70,11 +77,12 @@ function unwrapBackendBodyWrapper(mailBody: HTMLElement) {
   wrapper.replaceWith(...Array.from(wrapper.childNodes));
 }
 
-export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
+export function ShadowDomEmail({ html, className, privacyMode }: ShadowDomEmailProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const isDark = useDocumentIsDark();
   const htmlMailDarkMode = useUIStore((s) => s.htmlMailDarkMode);
   const darkMode = isDark ? htmlMailDarkMode : "off";
+  const isStrict = privacyMode === "Strict";
 
   // The shadow body must be ready before paint; otherwise the reader can flash
   // from the fallback text into the sanitized HTML a frame later.
@@ -174,6 +182,7 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
         pre:hover::-webkit-scrollbar-thumb {
           background-color: var(--color-scrollbar-thumb-hover);
         }
+        ${isStrict ? STRICT_MODE_TABLE_RULE : ""}
         .pebble-email-content > body > table[height="100%"],
         .pebble-email-content > body > div[height="100%"],
         .pebble-email-content > body > center[height="100%"],
@@ -257,7 +266,7 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
     return () => {
       shadow.removeEventListener("click", handleClick);
     };
-  }, [html, darkMode]);
+  }, [html, darkMode, isStrict]);
 
   return <div ref={hostRef} className={className} />;
 }

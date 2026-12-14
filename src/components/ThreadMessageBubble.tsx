@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getRenderedHtml } from "@/lib/api";
-import type { Message, RenderedHtml } from "@/lib/api";
+import type { Message, PrivacyMode, RenderedHtml } from "@/lib/api";
 import { defaultPrivacyMode } from "@/lib/privacyMode";
 import { sanitizeHtml } from "@/lib/sanitizeHtml";
 import { formatDateTime } from "@/lib/formatDate";
@@ -29,7 +29,7 @@ function formatFullDate(timestamp: number, language?: string): string {
 export default function ThreadMessageBubble({ message, defaultExpanded = false }: Props) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [rendered, setRendered] = useState<RenderedHtml | null>(null);
+  const [rendered, setRendered] = useState<(RenderedHtml & { privacyMode: PrivacyMode }) | null>(null);
   const contactParticipantsGroups = [
     { label: t("thread.to", "To:"), participants: message.to_list ?? [] },
     { label: t("thread.cc", "Cc:"), participants: message.cc_list ?? [] },
@@ -37,8 +37,9 @@ export default function ThreadMessageBubble({ message, defaultExpanded = false }
 
   useEffect(() => {
     if (expanded && !rendered) {
-      getRenderedHtml(message.id, defaultPrivacyMode())
-        .then((html) => setRendered({ ...html, html: sanitizeHtml(html.html) }))
+      const privacyMode = defaultPrivacyMode();
+      getRenderedHtml(message.id, privacyMode)
+        .then((html) => setRendered({ ...html, html: sanitizeHtml(html.html), privacyMode }))
         .catch((err) => console.warn("Failed to render thread message HTML", err));
     }
   }, [expanded, rendered, message.id]);
@@ -91,7 +92,7 @@ export default function ThreadMessageBubble({ message, defaultExpanded = false }
             <MessageParticipants accountId={message.account_id} groups={contactParticipantsGroups} />
           </div>
           {rendered?.html ? (
-            <ShadowDomEmail html={rendered.html} />
+            <ShadowDomEmail html={rendered.html} privacyMode={rendered.privacyMode} />
           ) : (
             <pre className="reader-plain-text">
               {message.body_text}
