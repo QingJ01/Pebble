@@ -130,7 +130,8 @@ fn allow_external_stylesheets(mode: &PrivacyMode) -> bool {
 
 /// The <head> contents with comments removed, so styles inside Outlook
 /// conditional comments (`<!--[if mso]><style>…<![endif]-->`) stay ignored,
-/// as they are in every browser-based mail client.
+/// as they are in every browser-based mail client. Comment markers inside
+/// `<style>` are CSS, not comments, and are kept.
 fn extract_head_fragment(raw_html: &str) -> Option<String> {
     let head_start = find_ascii_case_insensitive(raw_html, "<head")?;
     let open_end = find_tag_end(&raw_html[head_start..])?;
@@ -141,26 +142,84 @@ fn extract_head_fragment(raw_html: &str) -> Option<String> {
     ))
 }
 
+/// Elements whose contents the HTML parser reads as raw text, so a `<!--` in
+/// them starts no comment. Outlook desktop wraps all of its CSS as
+/// `<style><!-- … --></style>`; browsers keep those rules (to CSS the markers
+/// are CDO/CDC tokens, which it skips).
+const RAW_TEXT_ELEMENTS: &[&str] = &["style", "title", "script"];
+
+/// Removes HTML comments, copying raw-text elements (start tag, contents and
+/// end tag) through untouched.
 fn strip_html_comments(html: &str) -> String {
     let mut output = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(start) = rest.find("<!--") {
-        output.push_str(&rest[..start]);
-        let after = &rest[start + 4..];
-        // `<!-->` and `<!--->` close immediately (the `<!--[if !mso]><!-->` idiom).
-        rest = if let Some(tail) = after.strip_prefix('>') {
-            tail
-        } else if let Some(tail) = after.strip_prefix("->") {
-            tail
+    while let Some(lt) = rest.find('<') {
+        let (before, from_lt) = rest.split_at(lt);
+        output.push_str(before);
+        if let Some(after) = from_lt.strip_prefix("<!--") {
+            // `<!-->` and `<!--->` close immediately (the `<!--[if !mso]><!-->` idiom).
+            rest = if let Some(tail) = after.strip_prefix('>') {
+                tail
+            } else if let Some(tail) = after.strip_prefix("->") {
+                tail
+            } else {
+                match after.find("-->") {
+                    Some(end) => &after[end + 3..],
+                    None => "",
+                }
+            };
+        } else if let Some(name) = raw_text_element_at(from_lt) {
+            let len = raw_text_element_len(from_lt, name);
+            output.push_str(&from_lt[..len]);
+            rest = &from_lt[len..];
         } else {
-            match after.find("-->") {
-                Some(end) => &after[end + 3..],
-                None => "",
-            }
-        };
+            output.push('<');
+            rest = &from_lt[1..];
+        }
     }
     output.push_str(rest);
     output
+}
+
+/// The raw-text element whose start tag begins `html`, if any.
+fn raw_text_element_at(html: &str) -> Option<&'static str> {
+    let after_lt = html.strip_prefix('<')?;
+    RAW_TEXT_ELEMENTS
+        .iter()
+        .copied()
+        .find(|name| starts_with_tag_name(after_lt, name))
+}
+
+/// Whether `html` starts with the tag name `name`, compared ASCII
+/// case-insensitively and ended the way the HTML tokenizer ends one: by
+/// whitespace, `/`, `>` or the end of the input.
+fn starts_with_tag_name(html: &str, name: &str) -> bool {
+    let bytes = html.as_bytes();
+    bytes.len() >= name.len()
+        && bytes[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        && matches!(
+            bytes.get(name.len()),
+            None | Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>')
+        )
+}
+
+/// Byte length of the raw-text element `name` that starts `html`: its start
+/// tag, contents and end tag. Without an end tag it runs to the end of the
+/// input, as it does in a browser.
+fn raw_text_element_len(html: &str, name: &str) -> usize {
+    let Some(open_end) = find_tag_end(html) else {
+        return html.len();
+    };
+    let mut search_from = open_end + 1;
+    while let Some(close_rel) = html[search_from..].find("</") {
+        let close_start = search_from + close_rel;
+        if starts_with_tag_name(&html[close_start + 2..], name) {
+            return find_tag_end(&html[close_start..])
+                .map_or(html.len(), |close_end| close_start + close_end + 1);
+        }
+        search_from = close_start + 2;
+    }
+    html.len()
 }
 
 fn collect_head_style_tags(raw_html: &str) -> String {
@@ -1580,6 +1639,123 @@ mod tests {
         assert_eq!(strip_html_comments("前<!-- 中 -->后"), "前后");
         assert_eq!(strip_html_comments("a<!-->b<!--->c"), "abc");
         assert_eq!(strip_html_comments("保留<!-- 未闭合"), "保留");
+    }
+
+    #[test]
+    fn strip_html_comments_copies_raw_text_elements_untouched() {
+        assert_eq!(
+            strip_html_comments("<style><!-- p{margin:0} --></style><!-- x -->"),
+            "<style><!-- p{margin:0} --></style>"
+        );
+        assert_eq!(
+            strip_html_comments(r#"<STYLE type="text/css"><!--a--></Style ><!--b-->c"#),
+            r#"<STYLE type="text/css"><!--a--></Style >c"#
+        );
+        assert_eq!(
+            strip_html_comments("<title>标题 <!-- </title><style>.x{}</style><!-- -->"),
+            "<title>标题 <!-- </title><style>.x{}</style>"
+        );
+        assert_eq!(
+            strip_html_comments("<script>if(a<!--b)c()</script><!-- x -->"),
+            "<script>if(a<!--b)c()</script>"
+        );
+        // Only whole tag names count, at the start and at the end tag.
+        assert_eq!(strip_html_comments("<styles><!-- x -->y"), "<styles>y");
+        assert_eq!(
+            strip_html_comments("<style>a</styles><!--b--></style><!--c-->"),
+            "<style>a</styles><!--b--></style>"
+        );
+        // An unclosed raw-text element runs to the end, as in a browser.
+        assert_eq!(
+            strip_html_comments("<style><!-- a{} -->"),
+            "<style><!-- a{} -->"
+        );
+    }
+
+    /// Outlook desktop (the Word engine) wraps all of its CSS in an HTML
+    /// comment inside `<style>`; browsers keep those rules.
+    const OUTLOOK_HEAD_HTML: &str = "<html xmlns:o=\"urn:schemas-microsoft-com:office:office\">\
+        <head><meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">\
+        <style><!--\n/* Font Definitions */\n@font-face\n\t{font-family:\"Cambria Math\";\n\tpanose-1:2 4 5 3 5 4 6 3 2 4;}\n\
+        /* Style Definitions */\np.MsoNormal\n\t{margin:0cm;}\n\
+        a:link, span.MsoHyperlink\n\t{mso-style-priority:99;\n\tcolor:#0563C1;\n\ttext-decoration:underline;}\n\
+        --></style><!--[if gte mso 9]><xml>\n<o:shapedefaults v:ext=\"edit\" spidmax=\"1026\" />\n</xml><![endif]-->\
+        </head><body lang=EN-US link=\"#0563C1\" style='word-wrap:break-word'>\
+        <div class=WordSection1><p class=MsoNormal>Hello from Outlook<o:p></o:p></p></div></body></html>";
+
+    #[test]
+    fn outlook_head_css_survives_the_reader_render() {
+        let guard = PrivacyGuard::new();
+        let result = guard.render_message_html(OUTLOOK_HEAD_HTML, "", &PrivacyMode::LoadOnce);
+
+        assert!(
+            result.html.contains("p.MsoNormal{margin:0cm}"),
+            "{}",
+            result.html
+        );
+        assert!(
+            result
+                .html
+                .contains(r#"@font-face{font-family:"Cambria Math";"#),
+            "{}",
+            result.html
+        );
+        assert!(
+            result
+                .html
+                .contains("a:link, span.MsoHyperlink{mso-style-priority:99;color:#0563C1;"),
+            "{}",
+            result.html
+        );
+        // The CDO/CDC markers are gone: the reader escapes `<` in CSS, which
+        // would turn a leftover `<!--` into a selector that voids the first rule.
+        assert!(!result.html.contains("<!--"), "{}", result.html);
+        assert!(!result.html.contains("-->"), "{}", result.html);
+        assert!(!result.html.contains("shapedefaults"), "{}", result.html);
+        assert!(result.html.contains("Hello from Outlook"));
+    }
+
+    #[test]
+    fn legacy_commented_style_type_text_css_is_kept() {
+        let guard = PrivacyGuard::new();
+        for html in [
+            "<html><head><style type=\"text/css\"><!--\n.header{color:#333}\np.MsoNormal{margin:0cm}\n--></style></head><body><p class=\"header\">Hi</p></body></html>",
+            "<HTML><HEAD><STYLE TYPE=\"text/css\">\n<!--\n.header{color:#333}\np.MsoNormal{margin:0cm}\n-->\n</STYLE></HEAD><BODY><P CLASS=\"header\">Hi</P></BODY></HTML>",
+        ] {
+            let result = guard.render_message_html(html, "", &PrivacyMode::LoadOnce);
+            assert!(result.html.contains(".header{color:#333}"), "{}", result.html);
+            assert!(result.html.contains("p.MsoNormal{margin:0cm}"), "{}", result.html);
+            assert!(!result.html.contains("<!--"), "{}", result.html);
+        }
+    }
+
+    #[test]
+    fn conditional_comment_styles_stay_dropped_next_to_commented_css() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<html><head><style><!-- p.MsoNormal{margin:0cm} --></style><!--[if mso]><style>.mso-only{color:red}</style><![endif]--><!--[if gte mso 9]><style><!-- .mso9{color:red} --></style><![endif]--><!--[if !mso]><!--><style>.web{color:blue}</style><!--<![endif]--></head><body><p>Hi</p></body></html>"#;
+        let result = guard.render_message_html(html, "", &PrivacyMode::LoadOnce);
+
+        assert!(
+            result.html.contains("p.MsoNormal{margin:0cm}"),
+            "{}",
+            result.html
+        );
+        assert!(result.html.contains(".web{color:blue}"), "{}", result.html);
+        assert!(!result.html.contains("mso-only"), "{}", result.html);
+        assert!(!result.html.contains("mso9"), "{}", result.html);
+    }
+
+    #[test]
+    fn comment_opener_in_title_does_not_swallow_the_following_style() {
+        let guard = PrivacyGuard::new();
+        for html in [
+            r#"<html><head><title>Sale <!-- today</title><style>.hero{color:red}</style></head><body><p class="hero">Hi</p></body></html>"#,
+            r#"<html><head><TITLE>Sale <!-- today</TITLE><style>.hero{color:red}</style><!-- note --></head><body><p class="hero">Hi</p></body></html>"#,
+        ] {
+            let result = guard.render_message_html(html, "", &PrivacyMode::LoadOnce);
+            assert!(result.html.contains(".hero{color:red}"), "{}", result.html);
+            assert!(!result.html.contains("today"), "{}", result.html);
+        }
     }
 
     #[test]
