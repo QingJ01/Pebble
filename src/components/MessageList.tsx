@@ -233,6 +233,16 @@ export default function MessageList({
       }
       return;
     }
+    // In batch mode j/k move only the cursor row, so vim x must toggle that row, not the open message.
+    // A user shortcut on X wins, as it does over every vim key. Like the vim layer, go by
+    // Shift rather than the letter's case, so Caps Lock X is still x.
+    if (event.key.toLowerCase() === "x" && !event.shiftKey && !event.ctrlKey && !event.metaKey
+      && useShortcutStore.getState().vimMode && useMailStore.getState().batchMode && effectiveActiveId
+      && !Object.values(bindings).some((keys) => matchesBinding(event, keys))) {
+      event.preventDefault();
+      toggleMessageSelection(effectiveActiveId);
+      return;
+    }
     const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     let next: number | null = null;
     if (event.key === "ArrowDown" || matchesBinding(event, bindings["next-message"])) next = current + 1;
@@ -481,6 +491,7 @@ export default function MessageList({
                   message={message}
                   labels={labelsByMessage[message.id] ?? []}
                   isSelected={batchMode ? selectedMessageIds.has(message.id) : message.id === selectedMessageId}
+                  isCursor={batchMode && message.id === effectiveActiveId}
                   onClick={(event) => handleRowClick(virtualItem.index, event)}
                   onOpen={() => {
                     scrolledForRef.current = message.id;

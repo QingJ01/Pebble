@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - With several messages selected, the "N selected" label no longer runs under the action icons in a narrow mail list (#142).
 - IMAP accounts keep retrying when the first connection fails, for example when Pebble starts with Windows before the network or a proxy is ready. Before, such an account only synced once the window was opened, so mail that arrived meanwhile showed up without a notification (#152).
 - On IMAP servers that accept IDLE but don't report new mail over it, new mail is found within about two minutes and notified, instead of waiting for the 15-minute full sync or for the window to be opened (#152).
+- With Vim keys on, picking messages with x in the mail list marks the row the keyboard is on, and x checks that row instead of toggling the open message (#147).
 
 ### Security
 

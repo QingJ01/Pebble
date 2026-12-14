@@ -470,6 +470,69 @@ describe("MessageList", () => {
     expect(mocks.queryClient.invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ["folder-unread-counts"] });
   });
 
+  it("shows the keyboard cursor apart from the checked rows in batch mode", () => {
+    useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+    const messages = [makeMessage("m-1"), makeMessage("m-2")];
+    const props = { messages, onSelectMessage: vi.fn(), loading: false };
+    const { rerender } = render(<MessageList {...props} selectedMessageId="m-1" />);
+    expect(mocks.itemProps["m-1"]).toMatchObject({ isSelected: true, isCursor: true });
+
+    // j moves to the next message: it gets the cursor without being checked.
+    rerender(<MessageList {...props} selectedMessageId="m-2" />);
+    expect(mocks.itemProps["m-1"]).toMatchObject({ isSelected: true, isCursor: false });
+    expect(mocks.itemProps["m-2"]).toMatchObject({ isSelected: false, isCursor: true });
+  });
+
+  it("vim x in batch mode checks the cursor row, not the open message", () => {
+    useShortcutStore.setState({ vimMode: true });
+    try {
+      useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+      render(
+        <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+      );
+      fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+      // Handled here (preventDefault), so the global vim x doesn't also toggle the open message.
+      expect(fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" })).toBe(false);
+      expect([...useMailStore.getState().selectedMessageIds].sort()).toEqual(["m-1", "m-2"]);
+    } finally {
+      useShortcutStore.setState({ vimMode: false });
+    }
+  });
+
+  it("vim x in batch mode goes by Shift, not the letter's case, so Caps Lock X still checks the row", () => {
+    useShortcutStore.setState({ vimMode: true });
+    try {
+      useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+      render(
+        <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+      );
+      fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+      const row = screen.getByTestId("message-m-2");
+      expect(fireEvent.keyDown(row, { key: "X", shiftKey: true })).toBe(true);
+      expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m-1"]);
+      // Caps Lock: key is "X" without Shift.
+      expect(fireEvent.keyDown(row, { key: "X" })).toBe(false);
+      expect([...useMailStore.getState().selectedMessageIds].sort()).toEqual(["m-1", "m-2"]);
+    } finally {
+      useShortcutStore.setState({ vimMode: false });
+    }
+  });
+
+  it("leaves x in batch mode to the user's shortcut when one is bound to X", () => {
+    useShortcutStore.setState({ vimMode: true, bindings: { ...DEFAULT_BINDINGS, "archive-message": "X" } });
+    try {
+      useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+      render(
+        <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+      );
+      fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+      expect(fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" })).toBe(true);
+      expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m-1"]);
+    } finally {
+      useShortcutStore.setState({ vimMode: false, bindings: { ...DEFAULT_BINDINGS } });
+    }
+  });
+
   it("archives the batch through the shared undoable action", async () => {
     mocks.batchArchive.mockResolvedValueOnce(2);
     useMailStore.setState({
