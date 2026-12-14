@@ -7,7 +7,8 @@ mod deadlines;
 mod events;
 #[cfg(test)]
 mod ipc_bindings;
-#[cfg(target_os = "linux")]
+// Linux-only at runtime; also built for tests so its logic is tested everywhere.
+#[cfg(any(target_os = "linux", test))]
 mod linux_migration;
 mod mcp;
 mod model_triage;
