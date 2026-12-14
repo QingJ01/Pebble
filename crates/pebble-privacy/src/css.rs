@@ -229,6 +229,19 @@ impl Cursor {
         out
     }
 
+    /// Consumes `literal` if the input continues with it.
+    fn eat(&mut self, literal: &str) -> bool {
+        let len = literal.chars().count();
+        let found = self
+            .chars
+            .get(self.pos..self.pos + len)
+            .is_some_and(|next| next.iter().copied().eq(literal.chars()));
+        if found {
+            self.pos += len;
+        }
+        found
+    }
+
     fn consume_at_keyword(&mut self) -> String {
         let mut name = String::new();
         while let Some(c) = self.peek() {
@@ -251,6 +264,12 @@ fn filter_rule_list(text: &str, policy: CssPolicy, depth: usize) -> String {
     let mut out = String::new();
     loop {
         cursor.skip_whitespace_and(&[';', '}']);
+        // A stylesheet's top level skips `<!--` and `-->` (CDO/CDC), which old
+        // mail, Outlook's included, wraps around its CSS. Dropping them keeps
+        // the first rule's selector clean; nested blocks keep them, as in CSS.
+        if depth == 0 && (cursor.eat("<!--") || cursor.eat("-->")) {
+            continue;
+        }
         if cursor.eof() {
             break;
         }
@@ -464,6 +483,31 @@ mod tests {
             strict("@media (max-width: 600px) { .a { color: red; } }"),
             "@media (max-width: 600px){.a{color:red}}"
         );
+    }
+
+    #[test]
+    fn top_level_cdo_and_cdc_are_skipped() {
+        assert_eq!(
+            strict("<!--\np.MsoNormal\n\t{margin:0cm;}\n-->"),
+            "p.MsoNormal{margin:0cm}"
+        );
+        // Rules after the markers come through, at-rules included.
+        assert_eq!(
+            strict("<!-- @font-face{font-family:X} .a{color:red} --> .b{color:blue} <!-- @media print{.c{color:red}} -->"),
+            "@font-face{font-family:X}.a{color:red}.b{color:blue}@media print{.c{color:red}}"
+        );
+        // Skipping them hides nothing from the filter.
+        let out = strict(
+            "<!-- .a{background:url(https://t.example/p)} --> @import 'https://t.example/x.css'; <!-- @import url(https://t.example/y.css); .b{color:red}",
+        );
+        assert!(!out.contains("t.example"), "{out}");
+        assert!(out.contains(".b{color:red}"), "{out}");
+        let out = sanitize_embedded_css(
+            "<!-- @import url(https://x.list-manage.com/a.css); --> .a{color:red}",
+            CssPolicy::BlockTrackers,
+        );
+        assert!(!out.contains("list-manage.com"), "{out}");
+        assert!(out.contains(".a{color:red}"), "{out}");
     }
 
     #[test]
