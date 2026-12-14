@@ -485,14 +485,18 @@ describe("MessageList", () => {
 
   it("vim x in batch mode checks the cursor row, not the open message", () => {
     useShortcutStore.setState({ vimMode: true });
-    useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
-    render(
-      <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
-    );
-    fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
-    fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" });
-    expect([...useMailStore.getState().selectedMessageIds].sort()).toEqual(["m-1", "m-2"]);
-    useShortcutStore.setState({ vimMode: false });
+    try {
+      useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+      render(
+        <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+      );
+      fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+      // Handled here (preventDefault), so the global vim x doesn't also toggle the open message.
+      expect(fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" })).toBe(false);
+      expect([...useMailStore.getState().selectedMessageIds].sort()).toEqual(["m-1", "m-2"]);
+    } finally {
+      useShortcutStore.setState({ vimMode: false });
+    }
   });
 
   it("archives the batch through the shared undoable action", async () => {
