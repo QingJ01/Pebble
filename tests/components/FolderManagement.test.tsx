@@ -197,6 +197,30 @@ describe("Move To", () => {
     fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","keep"));
   });
+  // While a query is bolded, jsdom names an option "tar get"; match rows by their text instead.
+  const row=(text: string)=>screen.getAllByRole("option").find((o)=>o.textContent===text);
+  it("drops the highlight, rather than moving it to another match, when a refresh removes the highlighted folder", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,keep,folder("tarp")]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"tarp"});
+    const search=screen.getByRole("combobox",{name:"Destination"});fireEvent.change(search,{target:{value:"tar"}});
+    expect(row("target")?.getAttribute("aria-selected")).toBe("true");
+    act(()=>{client.setQueryData(["folders","a"],[source,keep,folder("tarp")]);});await waitFor(()=>expect(row("target")).toBeUndefined());
+    expect(row("tarp")?.getAttribute("aria-selected")).toBe("false");expect(search.getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(search,{key:"Enter"});expect(moveMailMessages).not.toHaveBeenCalled();
+    // A fresh choice works again.
+    fireEvent.keyDown(search,{key:"ArrowDown"});expect(row("tarp")?.getAttribute("aria-selected")).toBe("true");
+  });
+  it("drops an arrow-key highlight when a refresh makes that folder unusable", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,keep]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
+    const search=screen.getByRole("combobox",{name:"Destination"});fireEvent.change(search,{target:{value:"e"}});
+    expect(row("keep")?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(search,{key:"ArrowDown"});expect(row("target")?.getAttribute("aria-selected")).toBe("true");
+    act(()=>{client.setQueryData(["folders","a"],[source,folder("target",{remote_id:"__local_target__"}),keep]);});
+    await waitFor(()=>expect(row("target (On this device)")?.getAttribute("aria-disabled")).toBe("true"));
+    expect(screen.getAllByRole("option").some((o)=>o.getAttribute("aria-selected")==="true")).toBe(false);
+    fireEvent.keyDown(search,{key:"Enter"});expect(moveMailMessages).not.toHaveBeenCalled();
+  });
   it("Escape in the search box clears the text first, then closes the dialog", async () => {
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
     const search=screen.getByRole("combobox",{name:"Destination"}) as HTMLInputElement;search.focus();fireEvent.change(search,{target:{value:"tar"}});

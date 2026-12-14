@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { FolderInput } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -104,7 +104,13 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   // The highlight is kept by folder ID, so a folder list refreshed while open can't retarget Enter.
   const chosen = destinations.findIndex(({folder}) => folder.id === activeId);
   // Nothing is highlighted until the user types, presses ↑/↓ or points, so a stray Enter on open moves nothing.
-  const activeIndex = usable(chosen) ? chosen : query ? destinations.findIndex(({folder}) => !targetDisabled(folder)) : -1;
+  // Typing highlights the first usable match, which is then pinned like a chosen folder (below).
+  const firstMatch = query && !activeId ? destinations.findIndex(({folder}) => !targetDisabled(folder)) : -1;
+  const firstMatchId = firstMatch >= 0 ? destinations[firstMatch].folder.id : null;
+  useLayoutEffect(() => {if (firstMatchId) setActiveId(firstMatchId);}, [firstMatchId]);
+  // A highlight stays on its folder: if a refresh removes that folder or makes it unusable, nothing is
+  // highlighted and Enter does nothing, instead of moving the mail to whichever match comes next.
+  const activeIndex = activeId ? (usable(chosen) ? chosen : -1) : firstMatch;
   const step = (dir: 1 | -1) => {
     const from = activeIndex < 0 ? (dir === 1 ? -1 : destinations.length) : activeIndex;
     for (let i = from + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActiveId(destinations[i].folder.id);
