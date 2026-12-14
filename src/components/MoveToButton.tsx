@@ -82,8 +82,8 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const [typed,setTyped] = useState("");
   const [filter,setFilter] = useState("");
   const composing = useRef(false);
-  const [active,setActive] = useState(-1);
-  const applyFilter = (value: string) => {setFilter(value);setActive(-1);};
+  const [activeId,setActiveId] = useState<string | null>(null);
+  const applyFilter = (value: string) => {setFilter(value);setActiveId(null);};
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const query = filter.trim().toLowerCase();
@@ -95,11 +95,13 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const blocked = busy || loading || !!hasError || !!result || !!unsupportedSource || (needsSource && !sourceId);
   const targetDisabled = (folder: typeof folders[number]) => blocked || ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
   const usable = (i: number) => !!destinations[i] && !targetDisabled(destinations[i].folder);
+  // The highlight is kept by folder ID, so a folder list refreshed while open can't retarget Enter.
+  const chosen = destinations.findIndex(({folder}) => folder.id === activeId);
   // Nothing is highlighted until the user types, presses ↑/↓ or points, so a stray Enter on open moves nothing.
-  const activeIndex = usable(active) ? active : query ? destinations.findIndex(({folder}) => !targetDisabled(folder)) : -1;
+  const activeIndex = usable(chosen) ? chosen : query ? destinations.findIndex(({folder}) => !targetDisabled(folder)) : -1;
   const step = (dir: 1 | -1) => {
     const from = activeIndex < 0 ? (dir === 1 ? -1 : destinations.length) : activeIndex;
-    for (let i = from + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActive(i);
+    for (let i = from + dir; i >= 0 && i < destinations.length; i += dir) if (usable(i)) return setActiveId(destinations[i].folder.id);
   };
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`)?.scrollIntoView?.({block:"nearest"});
@@ -150,7 +152,7 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
       {/* Clicks in the list (a disabled row, the empty line) must not take focus from the search box. */}
       <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker" onMouseDown={(e) => e.preventDefault()}>
         {destinations.map(({folder,label},i) => <div key={folder.id} id={`${listId}-${i}`} data-index={i} role="option" aria-selected={i === activeIndex} aria-disabled={targetDisabled(folder)}
-          className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActive(i);}} onClick={() => void move(folder)}>
+          className="folder-picker__option" onMouseMove={() => {if (usable(i) && i !== activeIndex) setActiveId(folder.id);}} onClick={() => void move(folder)}>
           {bold(label)}{folder.remote_id.startsWith("__local_") ? ` (${t("folderManagement.localOnly", "On this device")})` : ""}
         </div>)}
         {!loading && !destinations.length && <div className="folder-picker__empty">{t("folderManagement.noMatches", "No folders match")}</div>}

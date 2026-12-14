@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Account, Folder } from "../../src/lib/api";
@@ -179,6 +179,16 @@ describe("Move To", () => {
     expect(screen.getAllByRole("option").some((o)=>o.getAttribute("aria-selected")==="true")).toBe(false);expect(search.value).toBe("gong");expect(screen.getByRole("dialog")).toBeTruthy();
     fireEvent.compositionEnd(search,{target:{value:"工作"}});
     const opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["工作"]);expect(opts[0].getAttribute("aria-selected")).toBe("true");
+  });
+  it("keeps the highlight on the same folder when the folder list refreshes", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,keep]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
+    const search=screen.getByRole("combobox",{name:"Destination"});fireEvent.keyDown(search,{key:"ArrowDown"});
+    expect(screen.getByRole("option",{name:"keep"}).getAttribute("aria-selected")).toBe("true");
+    act(()=>{client.setQueryData(["folders","a"],[folder("aaa"),source,target,keep]);});await screen.findByRole("option",{name:"aaa"});
+    expect(screen.getByRole("option",{name:"keep"}).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(search,{key:"Enter"});
+    await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","keep"));
   });
   it("Escape in the search box clears the text first, then closes the dialog", async () => {
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
