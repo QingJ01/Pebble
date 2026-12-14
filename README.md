@@ -26,6 +26,10 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/109712" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/109712/daily" alt="QingJ01%2FPebble | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <img src="site/screenshots/inbox.png" alt="Pebble's unified inbox with three accounts, account filter chips and a message open in the reader">
 </p>
 
@@ -106,7 +110,7 @@ Download the latest build from [Releases](https://github.com/QingJ01/Pebble/rele
 
 | Platform | File |
 | --- | --- |
-| Windows | `Pebble_<version>_x64-setup.exe` |
+| Windows | `Pebble_<version>_x64-setup.exe` (installer) or `Pebble_<version>_x64-portable.zip` (unzip and run `Pebble.exe`) |
 | macOS (Apple silicon) | `Pebble_<version>_aarch64-arm64.dmg` |
 | macOS (Intel) | `Pebble_<version>_x64-x64.dmg` |
 | Linux | `pebble-mail_<version>_amd64.AppImage`, `pebble-mail_<version>_amd64.deb`, `pebble-mail-<version>-1.x86_64.rpm` |
@@ -193,7 +197,7 @@ In development the values are read from `.env`; release builds take them from th
 | `pnpm check:i18n` | Check that English and Chinese strings match. |
 | `pnpm build:frontend` | Type-check and build the frontend. |
 | `pnpm build` | Build the desktop app for the current platform. |
-| `pnpm build:windows` / `build:macos` / `build:linux` | Build installers for one platform (NSIS; `.app` + `.dmg`; AppImage, deb and rpm). |
+| `pnpm build:windows` / `pnpm build:macos` / `pnpm build:linux` | Build installers for one platform (NSIS; `.app` + `.dmg`; AppImage, deb and rpm). |
 | `cargo test --workspace` | Rust tests. |
 
 Bundles are written to `target/release/bundle/`.
@@ -221,6 +225,9 @@ Pebble/
 |   |-- pebble-crypto/      Credential encryption
 |   |-- pebble-oauth/       OAuth 2.0 with PKCE
 |   |-- pebble-rules/       Rules engine
+|   |-- pebble-notify/      Smart notification triage and deadlines
+|   |-- pebble-notify-eval/ Evaluation tool for smart notifications
+|   |-- pebble-mcp/         Local MCP bridge (stdio) to the running app
 |   |-- pebble-translate/   Translation providers
 |   `-- pebble-webdav/      WebDAV backup
 |-- tests/                  Frontend tests
@@ -291,6 +298,4 @@ Pebble is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
 <p align="center">
   Built by <a href="https://github.com/QingJ01">QingJ</a>.
-  <br>
-  Friend link: <a href="https://linux.do">LINUX DO</a>
 </p>

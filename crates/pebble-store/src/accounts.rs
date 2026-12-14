@@ -64,6 +64,12 @@ pub struct SyncState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_imap_folder_remote_ids: Option<Vec<String>>,
 
+    /// Set on new IMAP accounts: the first sync adds the server's Sent,
+    /// Drafts, Archive and Trash folders to the selection, then clears it.
+    /// Cleared too when the user saves a selection, so theirs always wins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imap_default_folders_pending: bool,
+
     /// Version of the one-time legacy re-thread pass already applied to this
     /// account's stored messages (IMAP/POP3); 0 = never.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -403,6 +409,28 @@ impl Store {
                 "DELETE FROM pending_mail_ops WHERE account_id = ?1",
                 rusqlite::params![id],
             )?;
+            // The assistant's follow-ups and messages have no foreign key to
+            // the account; without this they would keep notifying.
+            tx.execute(
+                "DELETE FROM thread_watches WHERE account_id = ?1",
+                rusqlite::params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM agent_events WHERE account_id = ?1",
+                rusqlite::params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM notify_feedback WHERE account_id = ?1",
+                rusqlite::params![id],
+            )?;
+            // Smart-notification settings and decisions have no foreign key
+            // either (`''` is the all-accounts row and is never removed).
+            for table in ["notify_prefs", "sender_prefs", "notification_log"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE account_id = ?1 AND ?1 <> ''"),
+                    rusqlite::params![id],
+                )?;
+            }
             tx.execute("DELETE FROM accounts WHERE id = ?1", rusqlite::params![id])?;
             tx.commit()?;
             Ok(())

@@ -1,7 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Folder, MessageSummary } from "../../src/lib/api";
 import { useMailStore } from "../../src/stores/mail.store";
+import { DEFAULT_BINDINGS, useShortcutStore } from "../../src/stores/shortcut.store";
+import { BATCH_MOVE_EVENT } from "../../src/lib/vimKeys";
 
 const mocks = vi.hoisted(() => ({
   accounts: [] as Account[],
@@ -234,6 +236,18 @@ describe("MessageList", () => {
       selectedMessageIds: new Set(),
       batchMode: false,
     });
+  });
+
+  it("switches from a populated list to loading or empty without changing hook order", () => {
+    const messages = [makeMessage("m-1")];
+    const { rerender } = render(
+      <MessageList messages={messages} selectedMessageId={null} onSelectMessage={vi.fn()} loading={false} />,
+    );
+    // Before the fix these rerenders threw React error #300 (fewer hooks than expected).
+    rerender(<MessageList messages={messages} selectedMessageId={null} onSelectMessage={vi.fn()} loading />);
+    rerender(<MessageList messages={[]} selectedMessageId={null} onSelectMessage={vi.fn()} loading={false} />);
+    rerender(<MessageList messages={messages} selectedMessageId={null} onSelectMessage={vi.fn()} loading={false} />);
+    expect(screen.getByText("Subject m-1")).toBeTruthy();
   });
 
   it("fetches labels per stable page-sized chunk so earlier pages stay cached", () => {
@@ -482,6 +496,36 @@ describe("MessageList", () => {
     ));
   });
 
+  it("runs keyboard bulk requests through the toolbar action, one at a time", async () => {
+    let finish: (value: { ok: true; count: number }) => void = () => {};
+    mocks.runMailAction.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    useMailStore.setState({ selectedMessageIds: new Set(["m-1", "m-2"]), batchMode: true });
+    render(
+      <MessageList
+        messages={[makeMessage("m-1"), makeMessage("m-2")]}
+        selectedMessageId={null}
+        onSelectMessage={vi.fn()}
+        loading={false}
+      />,
+    );
+
+    act(() => {
+      document.dispatchEvent(new CustomEvent(BATCH_MOVE_EVENT, { detail: "trash" }));
+      document.dispatchEvent(new CustomEvent(BATCH_MOVE_EVENT, { detail: "trash" }));
+    });
+    await waitFor(() => expect((screen.getByRole("button", { name: "common.delete" }) as HTMLButtonElement).disabled).toBe(true));
+    expect(mocks.runMailAction).toHaveBeenCalledTimes(1);
+    expect(mocks.runMailAction).toHaveBeenCalledWith(
+      mocks.queryClient,
+      "trash",
+      [expect.objectContaining({ id: "m-1" }), expect.objectContaining({ id: "m-2" })],
+      expect.objectContaining({ confirm: expect.any(Function) }),
+    );
+
+    await act(async () => finish({ ok: true, count: 2 }));
+    expect(useMailStore.getState().selectedMessageIds.size).toBe(0);
+  });
+
   it("refreshes folder unread counts after a successful batch read-state action", async () => {
     mocks.batchMarkRead.mockResolvedValueOnce(2);
     useMailStore.setState({
@@ -581,6 +625,56 @@ describe("MessageList", () => {
     expect(onSelectMessage).toHaveBeenLastCalledWith("m-2");
     fireEvent.keyDown(screen.getAllByRole("option")[1], { key: "End" });
     expect(onSelectMessage).toHaveBeenLastCalledWith("m-3");
+  });
+
+  it("selects every loaded message with Ctrl+A or ⌘A from the list (#143)", () => {
+    const onSelectMessage = vi.fn();
+    const messages = ["m-1", "m-2", "m-3"].map(makeMessage);
+    render(<MessageList messages={messages} selectedMessageId="m-2" onSelectMessage={onSelectMessage} loading={false} />);
+    const row = screen.getAllByRole("option")[1];
+    row.focus();
+
+    // false: the browser's own select-all (page text) was prevented.
+    expect(fireEvent.keyDown(row, { key: "a", ctrlKey: true })).toBe(false);
+    let state = useMailStore.getState();
+    expect(state.batchMode).toBe(true);
+    expect([...state.selectedMessageIds].sort()).toEqual(["m-1", "m-2", "m-3"]);
+
+    act(() => useMailStore.setState({ batchMode: false, selectedMessageIds: new Set() }));
+    expect(fireEvent.keyDown(screen.getAllByRole("option")[0], { key: "A", metaKey: true })).toBe(false);
+    state = useMailStore.getState();
+    expect(state.batchMode).toBe(true);
+    expect(state.selectedMessageIds.size).toBe(3);
+    expect(onSelectMessage).not.toHaveBeenCalled();
+  });
+
+  it("uses the physical A key on layouts without Latin letters, but not on AZERTY's Q", () => {
+    render(<MessageList messages={["m-1", "m-2"].map(makeMessage)} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />);
+    const row = screen.getAllByRole("option")[0];
+
+    // AZERTY: the physical A key types "q"; Ctrl+Q is not select all.
+    expect(fireEvent.keyDown(row, { key: "q", code: "KeyA", ctrlKey: true })).toBe(true);
+    expect(useMailStore.getState().batchMode).toBe(false);
+
+    // Russian layout: the same key types "ф".
+    expect(fireEvent.keyDown(row, { key: "ф", code: "KeyA", ctrlKey: true })).toBe(false);
+    expect(useMailStore.getState().selectedMessageIds.size).toBe(2);
+  });
+
+  it("leaves Ctrl+A alone with Shift, or when the user bound it to an action", () => {
+    render(<MessageList messages={["m-1", "m-2"].map(makeMessage)} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />);
+    const row = screen.getAllByRole("option")[0];
+
+    expect(fireEvent.keyDown(row, { key: "A", ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(useMailStore.getState().batchMode).toBe(false);
+
+    useShortcutStore.setState({ bindings: { ...DEFAULT_BINDINGS, "archive-message": "Ctrl+A" } });
+    try {
+      expect(fireEvent.keyDown(row, { key: "a", ctrlKey: true })).toBe(true);
+      expect(useMailStore.getState().batchMode).toBe(false);
+    } finally {
+      useShortcutStore.setState({ bindings: { ...DEFAULT_BINDINGS } });
+    }
   });
 
   it("toggles rows into a selection with Cmd/Ctrl-click and selects ranges with Shift-click", () => {

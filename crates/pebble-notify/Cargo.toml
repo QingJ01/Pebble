@@ -1,0 +1,11 @@
+[package]
+name = "pebble-notify"
+version = "0.2.1"
+edition = "2021"
+
+[dependencies]
+pebble-core = { path = "../pebble-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { version = "0.4.44", default-features = false, features = ["std"] }
+regex = "1"

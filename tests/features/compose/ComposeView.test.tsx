@@ -11,6 +11,14 @@ import {
 } from "../../../src/lib/api";
 import { listControlledSends, queueControlledSend, restoreControlledSend } from "../../../src/lib/send-controls-api";
 
+vi.mock("../../../src/features/notify/api", () => ({
+  useNotifySettings: () => ({ data: { defaults: { followUpDays: 3 } } }),
+}));
+vi.mock("../../../src/features/agent/api", () => ({
+  createThreadWatch: vi.fn().mockResolvedValue({}),
+  cancelSendFollowUp: vi.fn().mockResolvedValue(0),
+  deadlineInDays: (days: number) => 1_000 + days,
+}));
 vi.mock("../../../src/features/compose/ScheduledSendsView", () => ({
   useControlledSends: () => ({ data: [], refetch: vi.fn() }),
 }));
@@ -347,6 +355,32 @@ describe("ComposeView", () => {
     expect(mocks.mutate).not.toHaveBeenCalled();
   });
 
+  it("follows up on the queued send when asked to", async () => {
+    localStorage.removeItem("pebble-undo-send-seconds");
+    const { createThreadWatch } = await import("../../../src/features/agent/api");
+    vi.mocked(createThreadWatch).mockClear();
+    vi.mocked(queueControlledSend).mockResolvedValue({ id: "job", accountId: "account-1", subject: "Subject", dueAt: Math.floor(Date.now() / 1000) + 10, revision: 0, state: "pending", kind: "undo" });
+    render(<ComposeView />);
+    fireEvent.click(screen.getByRole("button", { name: "agent.composeFollowUp" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createThreadWatch).toHaveBeenCalledOnce());
+    const requestId = vi.mocked(queueControlledSend).mock.calls.at(-1)![2];
+    expect(createThreadWatch).toHaveBeenCalledWith(expect.objectContaining({
+      accountId: "account-1", participants: ["to@example.com"], deadline: 1_003, anchor: `send:${requestId}`,
+    }));
+  });
+
+  it("does not follow up unless asked", async () => {
+    localStorage.removeItem("pebble-undo-send-seconds");
+    const { createThreadWatch } = await import("../../../src/features/agent/api");
+    vi.mocked(createThreadWatch).mockClear();
+    vi.mocked(queueControlledSend).mockResolvedValue({ id: "job", accountId: "account-1", subject: "Subject", dueAt: Math.floor(Date.now() / 1000) + 10, revision: 0, state: "pending", kind: "undo" });
+    render(<ComposeView />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(queueControlledSend).toHaveBeenCalled());
+    expect(createThreadWatch).not.toHaveBeenCalled();
+  });
+
   it("places schedule next to send as the secondary action", () => {
     render(<ComposeView />);
 
@@ -411,6 +445,22 @@ describe("ComposeView", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("counts replies to a scheduled send from when it goes out", async () => {
+    const { createThreadWatch } = await import("../../../src/features/agent/api");
+    vi.mocked(createThreadWatch).mockClear();
+    const due = new Date(Date.now() + 86400000);
+    const value = `${due.getFullYear()}-${String(due.getMonth()+1).padStart(2,"0")}-${String(due.getDate()).padStart(2,"0")}T12:30`;
+    const dueAt = new Date(value).getTime() / 1000;
+    vi.mocked(queueControlledSend).mockResolvedValue({ id: "job", accountId: "account-1", subject: "Subject", dueAt, revision: 0, state: "pending", kind: "scheduled" });
+    render(<ComposeView />);
+    fireEvent.click(screen.getByRole("button", { name: "agent.composeFollowUp" }));
+    fireEvent.click(screen.getByRole("button", { name: "sendControls.schedule" }));
+    fireEvent.change(document.querySelector('input[type="datetime-local"]')!, { target: { value } });
+    fireEvent.click(screen.getAllByRole("button", { name: "sendControls.schedule" })[1]);
+    await waitFor(() => expect(createThreadWatch).toHaveBeenCalledOnce());
+    expect(createThreadWatch).toHaveBeenCalledWith(expect.objectContaining({ startsAt: dueAt }));
   });
 
   it("persists the chosen local schedule with durable source ownership before closing", async () => {

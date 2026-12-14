@@ -1,5 +1,5 @@
 import { accountOptionLabel } from "@/lib/accountIdentity";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Inbox,
   Send,
@@ -17,9 +17,9 @@ import {
   Layers,
   ChevronDown,
   ChevronRight,
-  FolderCog,
-} from "lucide-react";
+  FolderCog, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useUnreadAgentEvents } from "@/features/agent/api";
 import SidebarButton from "./SidebarButton";
 import SidebarRail, { RailMenuButton } from "./SidebarRail";
 import AccountBadge, { accountShortName } from "./ui/AccountBadge";
@@ -36,6 +36,8 @@ import {
   unreadCountForFolder,
 } from "../lib/folderAggregation";
 import { profileLocalStorage } from "../lib/profileStorage";
+import { buildFolderTree, totalForNode, type FolderTreeNode } from "../lib/folderTree";
+import { MAIL_DRAG_EXPAND_EVENT } from "../lib/mailDrag";
 import { useSidebarFolderManagement } from "../hooks/useSidebarFolderManagement";
 import type { Folder as FolderType } from "../lib/api";
 
@@ -66,8 +68,48 @@ function readCollapsedAccountIds(): Set<string> {
   }
 }
 
+const EXPANDED_FOLDERS_KEY = "pebble-sidebar-expanded-folders";
+
+/** `${accountId}:${nodeKey}` → expanded; a missing key falls back to the default */
+type ExpandedFolders = Record<string, boolean>;
+
+function readExpandedFolders(): ExpandedFolders {
+  try {
+    const parsed: unknown = JSON.parse(profileLocalStorage.getItem(EXPANDED_FOLDERS_KEY) ?? "{}");
+    // Earlier builds stored only the expanded keys, as an array
+    if (Array.isArray(parsed)) {
+      return Object.fromEntries(parsed.filter((key) => typeof key === "string").map((key) => [key, true]));
+    }
+    if (parsed && typeof parsed === "object") {
+      return Object.fromEntries(Object.entries(parsed).filter(([, value]) => typeof value === "boolean"));
+    }
+  } catch {
+    // unreadable: start from the defaults
+  }
+  return {};
+}
+
+/** Drop entries for removed accounts, and for folders gone from a loaded account */
+function pruneExpandedFolders(state: ExpandedFolders, trees: Map<string, FolderTreeNode[]>): ExpandedFolders {
+  const known = new Set<string>();
+  for (const [accountId, tree] of trees) {
+    const walk = (node: FolderTreeNode) => {
+      known.add(`${accountId}:${node.key}`);
+      node.children.forEach(walk);
+    };
+    tree.forEach(walk);
+  }
+  return Object.fromEntries(Object.entries(state).filter(([key]) => {
+    if (known.has(key)) return true;
+    const accountId = [...trees.keys()].find((id) => key.startsWith(`${id}:`));
+    // Keep keys of accounts whose folders haven't loaded yet
+    return accountId !== undefined && trees.get(accountId)!.length === 0;
+  }));
+}
+
 export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
+  const { data: agentUnread = 0 } = useUnreadAgentEvents();
   const activeView = useUIStore((s) => s.activeView);
   const setActiveView = useUIStore((s) => s.setActiveView);
   const activeFolderId = useMailStore((s) => s.activeFolderId);
@@ -102,6 +144,14 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
     }
     return byAccount;
   }, [folders]);
+
+  const folderTrees = useMemo(
+    () => new Map(accounts.map((account) => [
+      account.id,
+      buildFolderTree(sortFoldersForSidebar(foldersByAccount.get(account.id) ?? EMPTY_FOLDERS)),
+    ])),
+    [accounts, foldersByAccount],
+  );
 
   // Default to the merged all-accounts inbox (the "Overview" entry).
   useEffect(() => {
@@ -138,6 +188,32 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
     });
   }
 
+  const [expandedFolders, setExpandedFolders] = useState<ExpandedFolders>(readExpandedFolders);
+  function setFolderExpanded(stateKey: string, expanded: boolean) {
+    setExpandedFolders((prev) => {
+      const next = pruneExpandedFolders({ ...prev, [stateKey]: expanded }, folderTrees);
+      try {
+        profileLocalStorage.setItem(EXPANDED_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // storage unavailable: keep the in-memory state
+      }
+      return next;
+    });
+  }
+  const setFolderExpandedRef = useRef(setFolderExpanded);
+  useEffect(() => {
+    setFolderExpandedRef.current = setFolderExpanded;
+  });
+  // Hovering dragged mail over a collapsed folder opens it (lib/mailDrag)
+  useEffect(() => {
+    const onDragExpand = (event: Event) => {
+      const key = (event as CustomEvent<unknown>).detail;
+      if (typeof key === "string") setFolderExpandedRef.current(key, true);
+    };
+    document.addEventListener(MAIL_DRAG_EXPAND_EVENT, onDragExpand);
+    return () => document.removeEventListener(MAIL_DRAG_EXPAND_EVENT, onDragExpand);
+  }, []);
+
   const isOverviewActive = activeView === "inbox" && !activeAccountId;
 
   function folderLabel(folder: FolderType) {
@@ -171,6 +247,14 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
         isActive={activeView === "kanban"}
         collapsed={sidebarCollapsed}
         onClick={() => safeSetActiveView("kanban")}
+      />
+      <SidebarButton
+        icon={<Sparkles size={16} />}
+        label={t("sidebar.assistant", "Assistant")}
+        badge={agentUnread > 0 ? agentUnread : undefined}
+        isActive={activeView === "agent"}
+        collapsed={sidebarCollapsed}
+        onClick={() => safeSetActiveView("agent")}
       />
       <SidebarButton
         icon={<Settings size={16} />}
@@ -293,7 +377,7 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
         {accounts.map((account) => {
           const accountName = accountOptionLabel(account);
           const accountFolders = foldersByAccount.get(account.id) ?? EMPTY_FOLDERS;
-          const entries = sortFoldersForSidebar(accountFolders);
+          const tree = folderTrees.get(account.id) ?? [];
           const groupCollapsed = collapsedAccountIds.has(account.id);
           return (
             <div key={account.id} className="sidebar-group">
@@ -310,20 +394,68 @@ export default function SidebarGrouped({ collapsed: sidebarCollapsed }: { collap
                   {accountName}
                 </span>
               </button>
-              {!groupCollapsed && (entries.length > 0
-                ? entries.map((folder) => (
-                    <SidebarButton
-                      key={folder.id}
-                      icon={folderIconFor(folder)}
-                      label={folderLabel(folder)}
-                      badge={showUnread ? unreadCountForFolder(folder.id, accountFolders, unreadCounts) : undefined}
-                      isActive={activeView === "inbox" && activeAccountId === account.id && activeFolderId === folder.id}
-                      collapsed={false}
-                      indent
-                      onClick={() => handleFolderSelect(account.id, folder.id)}
-                      dropFolderId={folder.id}
-                    />
-                  ))
+              {!groupCollapsed && (tree.length > 0
+                ? (() => {
+                    const unreadFor = (f: FolderType) => unreadCountForFolder(f.id, accountFolders, unreadCounts);
+                    const renderNode = (node: FolderTreeNode, depth: number): React.ReactNode => {
+                      const stateKey = `${account.id}:${node.key}`;
+                      const hasChildren = node.children.length > 0;
+                      // Folders start expanded; a stored choice wins
+                      const expanded = hasChildren && (expandedFolders[stateKey] ?? true);
+                      const groupId = `sidebar-folders-${stateKey}`.replace(/\s/g, "_");
+                      const folder = node.folder;
+                      const label = folder && (folder.role || folder.remote_id === "__local_outbox__") ? folderLabel(folder) : node.label;
+                      // A collapsed parent shows the unread total of everything inside it
+                      const badge = !showUnread ? undefined
+                        : hasChildren && !expanded ? totalForNode(node, unreadFor)
+                        : folder ? unreadFor(folder) : undefined;
+                      return (
+                        <div key={node.key}>
+                          <div
+                            className="sidebar-tree-row"
+                            style={{ "--tree-depth": depth } as React.CSSProperties}
+                            data-drop-folder-id={folder?.id}
+                            data-drop-expand={hasChildren && !expanded ? stateKey : undefined}
+                          >
+                            {hasChildren && (
+                              <button
+                                type="button"
+                                className="sidebar-tree-toggle"
+                                aria-expanded={expanded}
+                                aria-controls={expanded ? groupId : undefined}
+                                // The Gmail group's name button toggles too: expose one control
+                                aria-hidden={folder ? undefined : true}
+                                tabIndex={folder ? undefined : -1}
+                                aria-label={expanded
+                                  ? t("sidebar.collapseFolder", { name: label, defaultValue: "Collapse {{name}}" })
+                                  : t("sidebar.expandFolder", { name: label, defaultValue: "Expand {{name}}" })}
+                                onClick={(e) => { e.stopPropagation(); setFolderExpanded(stateKey, !expanded); }}
+                              >
+                                {expanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                              </button>
+                            )}
+                            <SidebarButton
+                              icon={folder ? folderIconFor(folder) : <Folder size={16} />}
+                              label={label}
+                              tooltip={folder && !folder.role && folder.name !== label ? folder.name : undefined}
+                              badge={badge}
+                              isActive={!!folder && activeView === "inbox" && activeAccountId === account.id && activeFolderId === folder.id}
+                              collapsed={false}
+                              indent
+                              onClick={() => folder ? handleFolderSelect(account.id, folder.id) : setFolderExpanded(stateKey, !expanded)}
+                              ariaExpanded={folder ? undefined : expanded}
+                            />
+                          </div>
+                          {expanded && (
+                            <div id={groupId}>
+                              {node.children.map((child) => renderNode(child, depth + 1))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    };
+                    return tree.map((node) => renderNode(node, 0));
+                  })()
                 : foldersFetched && (
                     <div className="sidebar-empty-note">
                       {t("sidebar.noFolders", "No folders yet")}

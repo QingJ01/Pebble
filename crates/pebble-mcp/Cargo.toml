@@ -1,0 +1,28 @@
+[package]
+name = "pebble-mcp"
+version = "0.2.1"
+edition = "2021"
+publish = false
+description = "Pebble's local MCP bridge: speaks MCP over stdio and forwards to the running app"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+keyring = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "pebble-mcp"
+path = "src/main.rs"

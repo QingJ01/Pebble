@@ -227,20 +227,33 @@ fn resolve_privacy_mode(
     message: &Message,
     privacy_mode: PrivacyMode,
 ) -> std::result::Result<PrivacyMode, PebbleError> {
+    // Mail without a sender address can't be trusted: a trust saved for ""
+    // would cover every such message in the account.
+    if message.from_address.trim().is_empty() {
+        return Ok(match privacy_mode {
+            PrivacyMode::Off => PrivacyMode::Off,
+            PrivacyMode::LoadOnce => PrivacyMode::LoadOnce,
+            _ => PrivacyMode::Strict,
+        });
+    }
+    // Trust is only what the user saved for this sender: "images" loads
+    // remote images, "all" (Trust sender) also lets trackers through.
+    // Trackers in CSS and external stylesheets stay blocked either way.
+    let trusted = |stored: Option<TrustType>, untrusted: PrivacyMode| match stored {
+        Some(TrustType::All) => PrivacyMode::TrustSender(message.from_address.clone()),
+        Some(TrustType::Images) => PrivacyMode::LoadOnce,
+        None => untrusted,
+    };
     match privacy_mode {
         PrivacyMode::Strict | PrivacyMode::LoadOnce => {
-            match store.is_trusted_sender(&message.account_id, &message.from_address)? {
-                Some(TrustType::All | TrustType::Images) => Ok(PrivacyMode::LoadOnce),
-                None => Ok(privacy_mode),
-            }
+            let stored = store.is_trusted_sender(&message.account_id, &message.from_address)?;
+            Ok(trusted(stored, privacy_mode))
         }
         PrivacyMode::TrustSender(sender)
             if sender.eq_ignore_ascii_case(message.from_address.trim()) =>
         {
-            match store.is_trusted_sender(&message.account_id, &message.from_address)? {
-                Some(TrustType::All | TrustType::Images) => Ok(PrivacyMode::LoadOnce),
-                None => Ok(PrivacyMode::Strict),
-            }
+            let stored = store.is_trusted_sender(&message.account_id, &message.from_address)?;
+            Ok(trusted(stored, PrivacyMode::Strict))
         }
         PrivacyMode::TrustSender(_) => Ok(PrivacyMode::Strict),
         PrivacyMode::Off => Ok(PrivacyMode::Off),
@@ -525,32 +538,55 @@ mod tests {
     }
 
     #[test]
-    fn persistent_all_trust_resolves_to_tracker_safe_image_loading() {
+    fn persistent_all_trust_resolves_to_trust_sender() {
         let (store, message) = store_with_trusted_sender(TrustType::All);
 
-        let mode = resolve_privacy_mode(&store, &message, PrivacyMode::LoadOnce).unwrap();
+        for default in [PrivacyMode::Strict, PrivacyMode::LoadOnce] {
+            let mode = resolve_privacy_mode(&store, &message, default).unwrap();
+            assert!(
+                matches!(&mode, PrivacyMode::TrustSender(s) if s == "trusted@example.com"),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn persistent_images_trust_resolves_to_image_loading() {
+        let (store, message) = store_with_trusted_sender(TrustType::Images);
+
+        let mode = resolve_privacy_mode(&store, &message, PrivacyMode::Strict).unwrap();
 
         assert!(matches!(mode, PrivacyMode::LoadOnce));
     }
 
     #[test]
-    fn sender_override_with_persistent_all_trust_stays_tracker_safe() {
+    fn sender_override_with_persistent_all_trust_is_kept() {
         let (store, message) = store_with_trusted_sender(TrustType::All);
 
         let mode = resolve_privacy_mode(
             &store,
             &message,
-            PrivacyMode::TrustSender("trusted@example.com".to_string()),
+            PrivacyMode::TrustSender("TRUSTED@example.com".to_string()),
         )
         .unwrap();
 
-        assert!(matches!(mode, PrivacyMode::LoadOnce));
+        assert!(matches!(&mode, PrivacyMode::TrustSender(s) if s == "trusted@example.com"));
     }
 
     #[test]
     fn sender_override_cannot_be_reused_for_a_different_message_sender() {
         let (store, mut message) = store_with_trusted_sender(TrustType::All);
         message.from_address = "other@example.com".to_string();
+        // The message's own sender is trusted too, so only the check that
+        // the override names this sender keeps the result Strict.
+        store
+            .trust_sender(&TrustedSender {
+                account_id: message.account_id.clone(),
+                email: "other@example.com".to_string(),
+                trust_type: TrustType::All,
+                created_at: now_timestamp(),
+            })
+            .unwrap();
 
         let mode = resolve_privacy_mode(
             &store,
@@ -560,6 +596,32 @@ mod tests {
         .unwrap();
 
         assert!(matches!(mode, PrivacyMode::Strict));
+    }
+
+    #[test]
+    fn mail_without_a_sender_is_never_trusted() {
+        let (store, mut message) = store_with_trusted_sender(TrustType::All);
+        message.from_address = "  ".to_string();
+        store
+            .trust_sender(&TrustedSender {
+                account_id: message.account_id.clone(),
+                email: "  ".to_string(),
+                trust_type: TrustType::All,
+                created_at: now_timestamp(),
+            })
+            .unwrap();
+        for requested in [
+            PrivacyMode::Strict,
+            PrivacyMode::TrustSender("  ".to_string()),
+        ] {
+            let mode = resolve_privacy_mode(&store, &message, requested).unwrap();
+            assert!(matches!(mode, PrivacyMode::Strict), "{mode:?}");
+        }
+        let once = resolve_privacy_mode(&store, &message, PrivacyMode::LoadOnce).unwrap();
+        assert!(
+            matches!(once, PrivacyMode::LoadOnce),
+            "loading once still works"
+        );
     }
 
     #[test]

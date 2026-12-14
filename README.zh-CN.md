@@ -26,6 +26,10 @@
 </p>
 
 <p align="center">
+  <a href="https://trendshift.io/repositories/109712" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/109712/daily" alt="QingJ01%2FPebble | Trendshift" width="250" height="55"/></a>
+</p>
+
+<p align="center">
   <img src="site/screenshots/zh/inbox.png" alt="Pebble 的聚合收件箱：三个账户、账户筛选标签，右侧打开一封邮件">
 </p>
 
@@ -106,7 +110,7 @@ Pebble 是用 Rust、Tauri 和 React 构建的桌面邮件客户端。邮件、�
 
 | 平台 | 文件 |
 | --- | --- |
-| Windows | `Pebble_<版本>_x64-setup.exe` |
+| Windows | `Pebble_<版本>_x64-setup.exe`（安装版）或 `Pebble_<版本>_x64-portable.zip`（解压后运行 `Pebble.exe`） |
 | macOS（Apple 芯片） | `Pebble_<版本>_aarch64-arm64.dmg` |
 | macOS（Intel） | `Pebble_<版本>_x64-x64.dmg` |
 | Linux | `pebble-mail_<version>_amd64.AppImage`、`pebble-mail_<version>_amd64.deb`、`pebble-mail-<version>-1.x86_64.rpm` |
@@ -193,7 +197,7 @@ Gmail 和 Outlook 登录需要在 `.env` 里填写你自己的 OAuth 客户端 I
 | `pnpm check:i18n` | 检查中英文文案是否一致。 |
 | `pnpm build:frontend` | 类型检查并构建前端。 |
 | `pnpm build` | 构建当前平台的桌面应用。 |
-| `pnpm build:windows` / `build:macos` / `build:linux` | 构建指定平台的安装包（NSIS；`.app` + `.dmg`；AppImage、deb 和 rpm）。 |
+| `pnpm build:windows` / `pnpm build:macos` / `pnpm build:linux` | 构建指定平台的安装包（NSIS；`.app` + `.dmg`；AppImage、deb 和 rpm）。 |
 | `cargo test --workspace` | Rust 测试。 |
 
 安装包输出在 `target/release/bundle/`。
@@ -221,6 +225,9 @@ Pebble/
 |   |-- pebble-crypto/      凭据加密
 |   |-- pebble-oauth/       OAuth 2.0（PKCE）
 |   |-- pebble-rules/       规则引擎
+|   |-- pebble-notify/      智能通知分级与截止时间
+|   |-- pebble-notify-eval/ 智能通知评测工具
+|   |-- pebble-mcp/         本地 MCP 桥接（stdio）
 |   |-- pebble-translate/   翻译服务
 |   `-- pebble-webdav/      WebDAV 备份
 |-- tests/                  前端测试
@@ -291,6 +298,4 @@ Pebble 使用 [GNU Affero General Public License v3.0](LICENSE) 许可证。
 
 <p align="center">
   由 <a href="https://github.com/QingJ01">QingJ</a> 开发。
-  <br>
-  友情链接：<a href="https://linux.do">LINUX DO</a>
 </p>

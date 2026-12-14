@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useMailStore } from "@/stores/mail.store";
 import { useToastStore } from "@/stores/toast.store";
 import { listTrustedSenders, removeTrustedSender } from "@/lib/api";
+import { clearMessageCache } from "@/hooks/useMessageLoader";
 import type { TrustedSender } from "@/lib/api";
 import { profileLocalStorage } from "@/lib/profileStorage";
 import {
@@ -63,6 +64,9 @@ export default function PrivacyTab() {
     if (!activeAccountId) return;
     try {
       await removeTrustedSender(activeAccountId, email);
+      // Cached renders of this sender's mail may hold images and trackers
+      // loaded under the trust just removed.
+      clearMessageCache();
       setTrustedSenders((prev) => prev.filter((s) => s.email !== email));
     } catch (err) {
       console.warn("Failed to remove trusted sender", err);
@@ -104,7 +108,7 @@ export default function PrivacyTab() {
           <div style={{ marginTop: "var(--space-1)" }}>
             {privacyMode === "off"
               ? t("privacy.trackerBlockingOff", "Tracker blocking is disabled in Off mode. All images and trackers are loaded directly.")
-              : t("privacy.trackerBlockingDesc", "Known tracking pixels and tracker domains are blocked unless privacy is Off or the sender is fully trusted.")}
+              : t("privacy.trackerBlockingDesc", "Known tracking pixels and tracker domains are blocked unless privacy is Off or you chose Trust sender for that sender.")}
           </div>
         </SettingsNotice>
       </SettingsSection>

@@ -7,8 +7,11 @@
 use crate::commands::messages::queue_mail_op;
 use crate::commands::notifications;
 use crate::events;
+use crate::smart_notify;
 use crate::state::AppState;
-use pebble_core::{FolderRole, PebbleError};
+#[cfg(test)]
+use pebble_core::FolderRole;
+use pebble_core::PebbleError;
 use pebble_rules::RuleEngine;
 use pebble_search::TantivySearch;
 use pebble_store::Store;
@@ -124,11 +127,13 @@ fn should_send_new_mail_notification(
 
 /// Inbox folder ids per account, loaded once per flush instead of calling
 /// `list_folders` for every stored message.
+#[cfg(test)]
 #[derive(Default)]
 struct InboxFolderCache {
     inboxes: HashMap<String, HashSet<String>>,
 }
 
+#[cfg(test)]
 impl InboxFolderCache {
     fn inboxes(
         &mut self,
@@ -148,6 +153,7 @@ impl InboxFolderCache {
     }
 }
 
+#[cfg(test)]
 fn should_notify_with_cache(
     store: &Store,
     cache: &mut InboxFolderCache,
@@ -211,11 +217,14 @@ fn open_message_from_notification(app: &tauri::AppHandle, account_id: &str, mess
     windows,
     all(not(windows), not(target_os = "linux"), not(target_os = "macos"))
 ))]
-fn show_default_new_mail_notification(app: &tauri::AppHandle, body: &str) -> Result<(), String> {
-    let labels = notifications::notification_labels();
+fn show_default_new_mail_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
     app.notification()
         .builder()
-        .title(&labels.new_mail_title)
+        .title(title)
         .body(body)
         .show()
         .map_err(|e| e.to_string())
@@ -224,6 +233,7 @@ fn show_default_new_mail_notification(app: &tauri::AppHandle, body: &str) -> Res
 #[cfg(target_os = "linux")]
 fn show_linux_new_mail_notification(
     app: &tauri::AppHandle,
+    title: &str,
     body: &str,
     account_id: &str,
     message_id: &str,
@@ -233,7 +243,7 @@ fn show_linux_new_mail_notification(
 
     let mut notification = notify_rust::Notification::new();
     notification
-        .summary(&labels.new_mail_title)
+        .summary(title)
         .body(body)
         .appname("Pebble")
         .auto_icon()
@@ -271,6 +281,7 @@ fn is_macos_notification_open_response(
 #[cfg(target_os = "macos")]
 fn show_macos_new_mail_notification(
     app: &tauri::AppHandle,
+    title: &str,
     body: &str,
     account_id: &str,
     message_id: &str,
@@ -281,6 +292,7 @@ fn show_macos_new_mail_notification(
     let account_id = account_id.to_string();
     let message_id = message_id.to_string();
     let body = body.to_string();
+    let title = title.to_string();
     let labels = notifications::notification_labels();
     let app_id = if tauri::is_dev() {
         "com.apple.Terminal".to_string()
@@ -294,7 +306,7 @@ fn show_macos_new_mail_notification(
             let _ = mac_notification_sys::set_application(&app_id);
             let mut notification = mac_notification_sys::Notification::new();
             notification
-                .title(&labels.new_mail_title)
+                .title(&title)
                 .message(&body)
                 .main_button(mac_notification_sys::MainButton::SingleAction(
                     &labels.open_action,
@@ -316,6 +328,7 @@ fn show_macos_new_mail_notification(
 #[cfg(windows)]
 fn show_windows_new_mail_notification(
     app: &tauri::AppHandle,
+    title: &str,
     body: &str,
     account_id: &str,
     message_id: &str,
@@ -326,7 +339,7 @@ fn show_windows_new_mail_notification(
     let account_id = account_id.to_string();
     let message_id = message_id.to_string();
     tauri_winrt_notification::Toast::new(&notifications::windows_notification_app_id(app))
-        .title(&labels.new_mail_title)
+        .title(title)
         .text1(body)
         .duration(tauri_winrt_notification::Duration::Short)
         .add_button(&labels.open_action, NOTIFICATION_OPEN_ACTION)
@@ -350,31 +363,53 @@ fn show_new_mail_notification(
     account_id: &str,
     message_id: &str,
 ) -> Result<(), String> {
+    let labels = notifications::notification_labels();
+    show_titled_notification(app, &labels.new_mail_title, body, account_id, message_id)
+}
+
+/// A notification from the agent (#107) that opens a message when clicked.
+pub(crate) fn show_agent_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    account_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    show_titled_notification(app, title, body, account_id, message_id)
+}
+
+fn show_titled_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    account_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        match show_windows_new_mail_notification(app, body, account_id, message_id) {
+        match show_windows_new_mail_notification(app, title, body, account_id, message_id) {
             Ok(()) => Ok(()),
             Err(e) => {
                 warn!("Failed to show clickable Windows notification, falling back: {e}");
-                show_default_new_mail_notification(app, body)
+                show_default_new_mail_notification(app, title, body)
             }
         }
     }
 
     #[cfg(target_os = "linux")]
     {
-        show_linux_new_mail_notification(app, body, account_id, message_id)
+        show_linux_new_mail_notification(app, title, body, account_id, message_id)
     }
 
     #[cfg(target_os = "macos")]
     {
-        show_macos_new_mail_notification(app, body, account_id, message_id)
+        show_macos_new_mail_notification(app, title, body, account_id, message_id)
     }
 
     #[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
     {
         let _ = (account_id, message_id);
-        show_default_new_mail_notification(app, body)
+        show_default_new_mail_notification(app, title, body)
     }
 }
 
@@ -384,11 +419,13 @@ const MAX_INDIVIDUAL_NOTIFICATIONS: usize = 3;
 
 /// A notification-eligible message, trimmed to what the toast needs.
 #[derive(Debug, Clone)]
-struct NotifyItem {
-    account_id: String,
-    message_id: String,
-    body: String,
-    date: i64,
+pub(crate) struct NotifyItem {
+    pub(crate) account_id: String,
+    pub(crate) message_id: String,
+    /// Decision-log key; marked delivered once shown.
+    pub(crate) message_key: String,
+    pub(crate) body: String,
+    pub(crate) date: i64,
 }
 
 /// Decide which toasts to show for one flush: per account, up to
@@ -428,7 +465,7 @@ fn plan_notifications(
     toasts
 }
 
-fn send_planned_notifications(app: &tauri::AppHandle, items: Vec<NotifyItem>) {
+pub(crate) fn send_planned_notifications(app: &tauri::AppHandle, items: Vec<NotifyItem>) {
     if items.is_empty() {
         return;
     }
@@ -442,6 +479,10 @@ fn send_planned_notifications(app: &tauri::AppHandle, items: Vec<NotifyItem>) {
     if notifications::main_window_has_focus(app) {
         return;
     }
+    let delivered: Vec<(String, String)> = items
+        .iter()
+        .map(|item| (item.account_id.clone(), item.message_key.clone()))
+        .collect();
     let labels = notifications::notification_labels();
     for (body, account_id, message_id) in plan_notifications(items, &labels) {
         if let Err(e) = show_new_mail_notification(app, &body, &account_id, &message_id) {
@@ -449,6 +490,13 @@ fn send_planned_notifications(app: &tauri::AppHandle, items: Vec<NotifyItem>) {
         }
     }
     notifications::mark_attention_indicator(app);
+    if let Some(state) = app.try_state::<AppState>() {
+        for (account_id, key) in delivered {
+            if let Err(e) = state.store.mark_notification_delivered(&account_id, &key) {
+                warn!("Failed to mark notification delivered: {e}");
+            }
+        }
+    }
 }
 
 /// Replay crash-recovery search operations. Only operations that were applied
@@ -506,6 +554,12 @@ struct FlushOutcome {
     /// One coalesced `mail:new` payload per account.
     events: Vec<serde_json::Value>,
     notifications: Vec<NotifyItem>,
+    /// Every new message decided in this window (logged once each).
+    triaged: Vec<smart_notify::Triaged>,
+    /// A follow-up completed or a deadline was found (the feed changed).
+    agent_events_changed: bool,
+    /// Messages held back for model-assisted triage.
+    model_candidates: Vec<crate::model_triage::ModelCandidate>,
 }
 
 /// Receive newly stored messages from the sync worker, apply rules, index
@@ -598,7 +652,19 @@ pub async fn index_new_messages(
             for payload in outcome.events {
                 let _ = app.emit(events::MAIL_NEW, payload);
             }
+            if !outcome.triaged.is_empty() {
+                let _ = app.emit(events::NOTIFY_CHANGED, ());
+            }
+            if outcome.agent_events_changed {
+                let _ = app.emit(events::AGENT_EVENTS_CHANGED, ());
+            }
             send_planned_notifications(app, outcome.notifications);
+            if !outcome.model_candidates.is_empty() {
+                tauri::async_runtime::spawn(crate::model_triage::refine(
+                    app.clone(),
+                    outcome.model_candidates,
+                ));
+            }
         }
     }
 }
@@ -613,7 +679,9 @@ fn process_flush_window(
     reconciliation_pending_ids: &mut Vec<String>,
 ) -> FlushOutcome {
     let mut outcome = FlushOutcome::default();
-    let mut inbox_cache = InboxFolderCache::default();
+    let mut triage = smart_notify::TriageCache::default();
+    let minute_of_day = smart_notify::local_minute_of_day();
+    let now = pebble_core::now_timestamp();
     let labels = notifications::notification_labels();
     // account_id -> (newest stored message, union of folder ids)
     let mut per_account: Vec<(String, usize, Vec<String>)> = Vec::new();
@@ -640,27 +708,133 @@ fn process_flush_window(
             None => per_account.push((account_id.clone(), idx, stored.folder_ids.clone())),
         }
 
-        match should_notify_with_cache(store, &mut inbox_cache, stored) {
-            Ok(true) => outcome.notifications.push(NotifyItem {
-                account_id: account_id.clone(),
-                message_id: stored.message.id.clone(),
-                body: new_mail_notification_body(stored, &labels),
-                date: stored.message.date,
-            }),
-            Ok(false) => {}
-            Err(e) => warn!(
-                "Failed to evaluate new mail notification eligibility for message {}: {e}",
-                stored.message.id
-            ),
+        // Rules run first so the notification decision sees what they did
+        // (a rule that marks read or files the message away must not notify).
+        let actions = engine
+            .map(|engine| engine.evaluate(&stored.message))
+            .unwrap_or_default();
+        for action in &actions {
+            if let Err(e) = apply_rule_action(store, account_id, &stored.message.id, action) {
+                warn!("Rule action failed for message {}: {e}", stored.message.id);
+            }
         }
 
-        if let Some(engine) = engine {
-            for action in engine.evaluate(&stored.message) {
-                if let Err(e) = apply_rule_action(store, account_id, &stored.message.id, &action) {
-                    warn!("Rule action failed for message {}: {e}", stored.message.id);
+        if let Err(e) = store.record_message_signals(&stored.message.id, stored.signals) {
+            warn!(
+                "Failed to record signals for message {}: {e}",
+                stored.message.id
+            );
+        }
+        if let Some(account) = triage.account(store, account_id) {
+            if smart_notify::is_from_account(&stored.message, &account) {
+                if let Err(e) = store.note_sent_recipients(&stored.message) {
+                    warn!(
+                        "Failed to note recipients of sent message {}: {e}",
+                        stored.message.id
+                    );
                 }
             }
         }
+
+        let from_self = triage
+            .account(store, account_id)
+            .is_some_and(|account| smart_notify::is_from_account(&stored.message, &account));
+        let watch = triage.matching_watch(store, &stored.message, from_self);
+        // A person's reply completes the follow-up whatever happens next: a
+        // list header, a server filter or a rule may keep it from notifying,
+        // and some syncs store new mail without notifying at all (then the
+        // conversation entry notifies instead). Auto-replies and bots don't
+        // count; matching ignores mail older than the follow-up.
+        let machine_reply = stored.signals.auto_submitted
+            || pebble_notify::is_automated_sender(
+                &stored.message.from_address,
+                &stored.message.from_name,
+            );
+        let watch = match (watch, machine_reply) {
+            (Some(watch), false) => {
+                if smart_notify::complete_watch(store, &watch, &stored.message, now, !stored.notify)
+                {
+                    outcome.agent_events_changed = true;
+                }
+                triage.forget_watch(account_id, &watch.id);
+                Some(watch)
+            }
+            (watch, _) => watch,
+        };
+        if !stored.notify {
+            // First sync, backfill and repairs are never notified or logged.
+            continue;
+        }
+        let facts = smart_notify::gather_facts(
+            store,
+            &mut triage,
+            stored,
+            smart_notify::RuleEffect::from_actions(&actions),
+            watch.is_some(),
+        );
+        let prefs = triage.prefs(store, account_id);
+        let decision = pebble_notify::decide(&facts, &prefs.to_prefs(), minute_of_day);
+        let triaged = smart_notify::Triaged {
+            account_id: account_id.clone(),
+            message_id: stored.message.id.clone(),
+            message_key: pebble_store::notify::notification_message_key(&stored.message),
+            decision,
+        };
+        if triaged.decision.tier == pebble_notify::Tier::Silent
+            && matches!(triaged.decision.reason, pebble_notify::Reason::Backfill)
+        {
+            continue;
+        }
+        let model_assisted = triaged.decision.model_candidate
+            && prefs.model_assist
+            && triage
+                .account(store, account_id)
+                .is_some_and(|account| smart_notify::model_assist_allowed(&account));
+        // Held for the model: logged as pending, so a crash or a quit during
+        // the call can't lose it (stale pending rows go to the digest).
+        let logged = if model_assisted {
+            let mut pending = triaged.clone();
+            pending.decision.reason = pebble_notify::Reason::ModelPending;
+            smart_notify::record(store, &pending, now)
+        } else {
+            smart_notify::record(store, &triaged, now)
+        };
+        if !logged {
+            continue;
+        }
+        // Deadlines in mail that reaches the user (not bulk: "offer ends
+        // Friday" is not a deadline).
+        let has_deadline = triaged.decision.tier != pebble_notify::Tier::Silent
+            && !matches!(triaged.decision.reason, pebble_notify::Reason::Bulk)
+            && crate::deadlines::detect(store, &stored.message, now);
+        outcome.agent_events_changed |= has_deadline;
+        let notify_item = NotifyItem {
+            account_id: account_id.clone(),
+            message_id: stored.message.id.clone(),
+            message_key: triaged.message_key.clone(),
+            body: new_mail_notification_body(stored, &labels),
+            date: stored.message.date,
+        };
+        if model_assisted {
+            outcome
+                .model_candidates
+                .push(crate::model_triage::ModelCandidate {
+                    triaged: triaged.clone(),
+                    prefs: prefs.clone(),
+                    message: stored.message.clone(),
+                    to_me: facts.to_me,
+                    known_contact: facts.sender_is_favorite || facts.sender_known,
+                    times_user_wrote: store
+                        .sent_count_to(account_id, &stored.message.from_address)
+                        .unwrap_or(0),
+                    automated: pebble_notify::is_automated(&facts),
+                    notify: notify_item,
+                    has_deadline,
+                });
+        } else if triaged.decision.tier == pebble_notify::Tier::Interrupt {
+            outcome.notifications.push(notify_item);
+        }
+        outcome.triaged.push(triaged);
     }
 
     for (_, newest, folders) in per_account {
@@ -1007,6 +1181,7 @@ mod rule_writeback_tests {
             folder_ids: vec!["folder-inbox".to_string()],
             notify: true,
             reconciliation: false,
+            signals: Default::default(),
         };
 
         let payload = new_mail_event_payload(&stored);
@@ -1140,6 +1315,7 @@ mod rule_writeback_tests {
             folder_ids: vec![folder.id],
             notify: false,
             reconciliation: false,
+            signals: Default::default(),
         };
 
         assert!(!should_send_new_mail_notification(&store, &stored).unwrap());
@@ -1158,6 +1334,7 @@ mod rule_writeback_tests {
             folder_ids: vec![folder.id],
             notify: true,
             reconciliation: false,
+            signals: Default::default(),
         };
 
         assert!(should_send_new_mail_notification(&store, &stored).unwrap());
@@ -1168,6 +1345,7 @@ mod rule_writeback_tests {
         let item = |account: &str, id: &str, date: i64| NotifyItem {
             account_id: account.to_string(),
             message_id: id.to_string(),
+            message_key: format!("id:{id}"),
             body: format!("body {id}"),
             date,
         };
@@ -1208,6 +1386,7 @@ mod rule_writeback_tests {
                 folder_ids: vec![folder.id.clone()],
                 notify: false,
                 reconciliation: false,
+                signals: Default::default(),
             });
         }
         let newest = batch.last().unwrap().message.id.clone();
@@ -1317,6 +1496,252 @@ mod rule_writeback_tests {
             payload["remove_labels"],
             serde_json::json!(["Label_A"]),
             "payload: {payload}"
+        );
+    }
+
+    fn new_inbox_message(
+        store: &Store,
+        account: &Account,
+        folder: &Folder,
+        from: &str,
+    ) -> pebble_mail::StoredMessage {
+        let mut message = test_message(&account.id);
+        message.remote_id = new_id();
+        message.message_id_header = Some(format!("<{}@example.com>", message.remote_id));
+        message.from_address = from.to_string();
+        message.to_list = vec![pebble_core::EmailAddress {
+            name: None,
+            address: account.email.clone(),
+        }];
+        store
+            .insert_message(&message, std::slice::from_ref(&folder.id))
+            .unwrap();
+        pebble_mail::StoredMessage {
+            message,
+            folder_ids: vec![folder.id.clone()],
+            notify: true,
+            reconciliation: false,
+            signals: Default::default(),
+        }
+    }
+
+    fn triage_setup(mode: &str) -> (Store, TantivySearch, Account, Folder) {
+        let store = Store::open_in_memory().unwrap();
+        let search = TantivySearch::open_in_memory().unwrap();
+        let account = test_account();
+        store.insert_account(&account).unwrap();
+        let folder = test_folder(&account.id);
+        store.insert_folder(&folder).unwrap();
+        store
+            .set_notify_prefs_json("", &format!(r#"{{"mode":"{mode}"}}"#), 1)
+            .unwrap();
+        (store, search, account, folder)
+    }
+
+    #[test]
+    fn rules_run_before_the_notification_decision() {
+        let (store, search, account, folder) = triage_setup("all");
+        let rule = pebble_core::Rule {
+            id: "r".into(),
+            name: "read".into(),
+            priority: 0,
+            conditions: r#"{"operator":"and","conditions":[{"field":"from","op":"contains","value":"robot"}]}"#.into(),
+            actions: r#"[{"type":"MarkRead"}]"#.into(),
+            is_enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let engine = pebble_rules::RuleEngine::new(&[rule]);
+        let robot = new_inbox_message(&store, &account, &folder, "robot@example.com");
+        let person = new_inbox_message(&store, &account, &folder, "ann@example.com");
+        let person_id = person.message.id.clone();
+        let outcome = process_flush_window(
+            &store,
+            &search,
+            Some(&engine),
+            vec![robot, person],
+            &mut Vec::new(),
+        );
+        let notified: Vec<_> = outcome
+            .notifications
+            .iter()
+            .map(|n| n.message_id.clone())
+            .collect();
+        assert_eq!(
+            notified,
+            vec![person_id],
+            "a rule that marks read must not notify"
+        );
+        let log = store.list_notification_log(10).unwrap();
+        assert!(log
+            .iter()
+            .any(|row| row.reason == "rule_read" && row.tier == "silent"));
+    }
+
+    #[test]
+    fn muted_senders_and_repeats_are_not_notified() {
+        let (store, search, account, folder) = triage_setup("all");
+        store
+            .set_sender_pref("", "@noisy.example", "mute", 1)
+            .unwrap();
+        let muted = new_inbox_message(&store, &account, &folder, "a@noisy.example");
+        let person = new_inbox_message(&store, &account, &folder, "ann@example.com");
+        let repeat = person.clone();
+        let outcome =
+            process_flush_window(&store, &search, None, vec![muted, person], &mut Vec::new());
+        assert_eq!(outcome.notifications.len(), 1);
+        let again = process_flush_window(&store, &search, None, vec![repeat], &mut Vec::new());
+        assert!(
+            again.notifications.is_empty(),
+            "the same message is notified at most once"
+        );
+        assert!(again.triaged.is_empty());
+    }
+
+    #[test]
+    fn smart_mode_sends_strangers_to_the_digest_and_known_people_through() {
+        let (store, search, account, folder) = triage_setup("smart");
+        let mut sent = test_message(&account.id);
+        sent.remote_id = "sent".into();
+        sent.from_address = account.email.clone();
+        sent.to_list = vec![pebble_core::EmailAddress {
+            name: None,
+            address: "ann@example.com".into(),
+        }];
+        store.insert_message(&sent, &[]).unwrap();
+        store.note_sent_recipients(&sent).unwrap();
+
+        let known = new_inbox_message(&store, &account, &folder, "ann@example.com");
+        let stranger = new_inbox_message(&store, &account, &folder, "zed@example.com");
+        let mut newsletter = new_inbox_message(&store, &account, &folder, "news@shop.example");
+        newsletter.signals.bulk = true;
+        let known_id = known.message.id.clone();
+        let outcome = process_flush_window(
+            &store,
+            &search,
+            None,
+            vec![known, stranger, newsletter],
+            &mut Vec::new(),
+        );
+        let notified: Vec<_> = outcome
+            .notifications
+            .iter()
+            .map(|n| n.message_id.clone())
+            .collect();
+        assert_eq!(notified, vec![known_id]);
+        assert_eq!(store.list_unseen_digest(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mail_from_the_account_is_remembered_as_sent_and_not_notified() {
+        let (store, search, account, folder) = triage_setup("all");
+        let mut own = new_inbox_message(&store, &account, &folder, "TEST@example.com");
+        own.message.to_list = vec![pebble_core::EmailAddress {
+            name: None,
+            address: "bob@example.com".into(),
+        }];
+        let outcome = process_flush_window(&store, &search, None, vec![own], &mut Vec::new());
+        assert!(outcome.notifications.is_empty());
+        assert_eq!(
+            store.sent_count_to(&account.id, "bob@example.com").unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_reply_on_a_followed_thread_completes_the_follow_up_and_notifies() {
+        let (store, search, account, folder) = triage_setup("important_only");
+        let watch = store
+            .create_thread_watch(
+                &pebble_store::agent::NewThreadWatch {
+                    account_id: account.id.clone(),
+                    thread_id: Some("thread-1".into()),
+                    subject: "Lease renewal".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let mut auto = new_inbox_message(&store, &account, &folder, "landlord@homes.example");
+        auto.message.thread_id = Some("thread-1".into());
+        auto.signals.auto_submitted = true;
+        let mut reply = new_inbox_message(&store, &account, &folder, "landlord@homes.example");
+        reply.message.thread_id = Some("thread-1".into());
+        let reply_id = reply.message.id.clone();
+
+        let outcome = process_flush_window(&store, &search, None, vec![auto], &mut Vec::new());
+        assert!(
+            outcome.notifications.is_empty(),
+            "an out-of-office reply is not the answer"
+        );
+        assert_eq!(
+            store.get_thread_watch(&watch.id).unwrap().unwrap().status,
+            "active"
+        );
+
+        let outcome = process_flush_window(&store, &search, None, vec![reply], &mut Vec::new());
+        assert_eq!(outcome.notifications.len(), 1);
+        assert!(outcome.agent_events_changed);
+        let done = store.get_thread_watch(&watch.id).unwrap().unwrap();
+        assert_eq!(
+            (done.status.as_str(), done.matched_message_id.as_deref()),
+            ("done", Some(reply_id.as_str()))
+        );
+        let events = store.list_agent_events(10, None).unwrap();
+        assert_eq!(events[0].kind, "watch_reply");
+    }
+
+    #[test]
+    fn a_reply_synced_without_notifying_completes_the_follow_up_and_notifies_through_it() {
+        let (store, search, account, folder) = triage_setup("important_only");
+        let watch = store
+            .create_thread_watch(
+                &pebble_store::agent::NewThreadWatch {
+                    account_id: account.id.clone(),
+                    thread_id: Some("thread-3".into()),
+                    subject: "Quote".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let mut reply = new_inbox_message(&store, &account, &folder, "vendor@supplier.example");
+        reply.message.thread_id = Some("thread-3".into());
+        reply.notify = false;
+        let outcome = process_flush_window(&store, &search, None, vec![reply], &mut Vec::new());
+        assert!(outcome.notifications.is_empty());
+        assert_eq!(
+            store.get_thread_watch(&watch.id).unwrap().unwrap().status,
+            "done"
+        );
+        let event = &store.list_agent_events(10, None).unwrap()[0];
+        assert_eq!(
+            (event.kind.as_str(), event.push_state.as_str()),
+            ("watch_reply", "pending")
+        );
+    }
+
+    #[test]
+    fn a_reply_through_a_mailing_list_or_filed_away_still_completes_the_follow_up() {
+        let (store, search, account, folder) = triage_setup("important_only");
+        let watch = store
+            .create_thread_watch(
+                &pebble_store::agent::NewThreadWatch {
+                    account_id: account.id.clone(),
+                    thread_id: Some("thread-2".into()),
+                    subject: "Team plan".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let mut reply = new_inbox_message(&store, &account, &folder, "colleague@corp.example");
+        reply.message.thread_id = Some("thread-2".into());
+        reply.signals.bulk = true;
+        process_flush_window(&store, &search, None, vec![reply], &mut Vec::new());
+        assert_eq!(
+            store.get_thread_watch(&watch.id).unwrap().unwrap().status,
+            "done"
         );
     }
 }

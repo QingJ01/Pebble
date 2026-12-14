@@ -1431,9 +1431,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "email-encoding"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f690ae2169f2ceb3f45b28b6fcd8fa16839f2f5c8818546774b9425f5f71004"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
 dependencies = [
  "base64 0.23.1",
  "memchr",
@@ -2905,9 +2905,9 @@ checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
 name = "lettre"
-version = "0.11.24"
+version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f294f3d7cdb313e578acef7d7727d4e8d897e0fcd0d6d58c19959cec95073f19"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4009,6 +4009,7 @@ version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "hex",
  "image",
  "lettre",
  "lol_html",
@@ -4018,6 +4019,8 @@ dependencies = [
  "pebble-core",
  "pebble-crypto",
  "pebble-mail",
+ "pebble-mcp",
+ "pebble-notify",
  "pebble-oauth",
  "pebble-privacy",
  "pebble-rules",
@@ -4025,6 +4028,7 @@ dependencies = [
  "pebble-store",
  "pebble-translate",
  "pebble-webdav",
+ "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
  "rfd 0.15.4",
@@ -4106,6 +4110,40 @@ dependencies = [
  "ts-rs",
  "utf7-imap",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "pebble-mcp"
+version = "0.2.1"
+dependencies = [
+ "keyring",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "pebble-notify"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "pebble-core",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pebble-notify-eval"
+version = "0.2.1"
+dependencies = [
+ "chrono",
+ "pebble-notify",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -5511,9 +5549,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa 1.0.19",
  "memchr",

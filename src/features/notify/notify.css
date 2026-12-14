@@ -1,0 +1,148 @@
+/* Smart notifications (#107): settings tab and shared chips. */
+
+.notify-account-list {
+  margin-top: var(--space-3);
+}
+
+.notify-quiet-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+}
+
+.notify-quiet-range .field {
+  min-width: 140px;
+}
+
+.notify-quiet-error {
+  margin: 0 0 var(--space-3);
+  color: var(--color-danger);
+  font-size: var(--font-sm);
+}
+
+.notify-sender-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-3);
+}
+
+.notify-sender-form .input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.notify-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 56px;
+  justify-content: center;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  background: var(--color-fill-selected);
+  color: var(--color-text-secondary);
+}
+
+.notify-chip--vip,
+.notify-chip--interrupt {
+  background: color-mix(in srgb, var(--color-accent-strong) 14%, transparent);
+  color: var(--color-accent-strong);
+}
+
+.notify-chip--mute,
+.notify-chip--silent {
+  color: var(--color-text-tertiary);
+}
+
+.notify-why {
+  font-style: italic;
+}
+
+.notify-log .settings-list__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sender-notify-action.is-vip {
+  color: var(--color-accent-strong);
+}
+
+.sender-notify-action.is-mute {
+  color: var(--color-text-tertiary);
+}
+
+.notify-proactive-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.notify-proactive-time {
+  width: 120px;
+}
+
+/* AI help (#107 §2.7) */
+.notify-ai__setup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-secondary);
+}
+
+.notify-ai__privacy {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-sm);
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.notify-ai__privacy.is-cloud {
+  color: var(--color-warning, var(--color-text-secondary));
+}
+
+.notify-ai__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.notify-feedback {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
+  font-size: var(--font-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.notify-feedback:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--color-fill-hover, var(--color-fill-selected));
+}
+
+.notify-feedback__done {
+  font-size: var(--font-xs);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.notify-proactive-sub {
+  margin: 0 0 var(--space-2) var(--space-6, 24px);
+}
+
+.notify-proactive-note {
+  margin: 2px 0 0;
+  font-size: var(--font-xs);
+  color: var(--color-text-tertiary);
+}

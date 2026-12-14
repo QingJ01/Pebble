@@ -1,13 +1,21 @@
 mod account_colors;
+mod agent;
+mod briefing_summary;
+mod card_summary;
 mod commands;
+mod deadlines;
 mod events;
 #[cfg(test)]
 mod ipc_bindings;
 #[cfg(target_os = "linux")]
 mod linux_migration;
+mod mcp;
+mod model_triage;
+mod proactive;
 mod profile;
 mod realtime;
 mod send_controls;
+mod smart_notify;
 mod snooze_watcher;
 mod startup;
 mod state;
@@ -505,6 +513,13 @@ fn finish_setup(
     tauri::async_runtime::spawn(async move {
         commands::cloud_sync::run_auto_backup_worker(app_for_backup).await;
     });
+    // Follow-up deadlines, mail awaiting a reply, daily briefing (#107).
+    tauri::async_runtime::spawn(proactive::run(app_handle.clone(), state.store.clone()));
+    // Local MCP, when the user turned it on (#107, M4).
+    tauri::async_runtime::spawn(commands::mcp::start_if_enabled(
+        app_handle.clone(),
+        state.store.mcp_enabled().unwrap_or(false),
+    ));
 
     // Background integrity check, once the UI and sync are up.
     let store_for_check = state.store.clone();
@@ -517,6 +532,15 @@ fn finish_setup(
             Ok(Ok(result)) => tracing::warn!("Database integrity check warning: {}", result),
             Ok(Err(e)) => tracing::warn!("Database integrity check failed: {}", e),
             Err(e) => tracing::warn!("Database integrity check task failed: {}", e),
+        }
+    });
+
+    // Keep the notification decision log to the last 60 days.
+    let store_for_prune = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cutoff = pebble_core::now_timestamp() - 60 * 24 * 60 * 60;
+        if let Err(e) = store_for_prune.prune_notification_log(cutoff) {
+            tracing::warn!("Failed to prune the notification log: {e}");
         }
     });
     log_startup_phase(
@@ -872,6 +896,45 @@ pub fn run() {
             send_controls::send_control_exit_pending,
             commands::compose::stage_compose_attachment,
             commands::compose::cleanup_staged_compose_attachment,
+            commands::agent_chat::agent_chat_send,
+            commands::agent_chat::agent_chat_list,
+            commands::agent_chat::agent_chat_running,
+            commands::agent_chat::agent_chat_cancel,
+            commands::agent_chat::agent_chat_clear,
+            commands::agent_model::get_agent_model,
+            commands::agent_model::set_agent_model,
+            commands::agent_model::clear_agent_model,
+            commands::agent_model::import_agent_model_from_translate,
+            commands::agent_model::test_agent_model,
+            commands::agent_feed::create_thread_watch,
+            commands::agent_feed::list_thread_watches,
+            commands::agent_feed::get_thread_watch_for,
+            commands::agent_feed::update_thread_watch,
+            commands::agent_feed::cancel_send_follow_up,
+            commands::agent_feed::list_agent_events,
+            card_summary::summarize_agent_card,
+            commands::agent_feed::count_unread_agent_events,
+            commands::agent_feed::mark_agent_events_read,
+            commands::agent_feed::dismiss_agent_event,
+            commands::agent_feed::resolve_agent_event,
+            commands::smart_notify::get_notify_settings,
+            commands::smart_notify::set_notify_prefs,
+            commands::smart_notify::reset_account_notify_prefs,
+            commands::smart_notify::list_sender_prefs,
+            commands::smart_notify::set_sender_pref,
+            commands::smart_notify::remove_sender_pref,
+            commands::smart_notify::list_notification_log,
+            commands::smart_notify::list_digest,
+            commands::smart_notify::mark_digest_seen,
+            commands::smart_notify::notify_feedback,
+            commands::mcp::mcp_get_status,
+            commands::mcp::mcp_set_enabled,
+            commands::mcp::mcp_pending_pairs,
+            commands::mcp::mcp_respond_pair,
+            commands::mcp::mcp_list_clients,
+            commands::mcp::mcp_set_grants,
+            commands::mcp::mcp_revoke,
+            commands::mcp::mcp_list_audit,
             commands::trusted_senders::trust_sender,
             commands::trusted_senders::list_trusted_senders,
             commands::trusted_senders::remove_trusted_sender,

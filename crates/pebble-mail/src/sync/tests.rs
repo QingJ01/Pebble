@@ -1,3 +1,4 @@
+use super::run::{connect_until_ready, StartupConnect};
 use super::*;
 use pebble_core::{Folder, FolderRole};
 use std::io::{self, Write};
@@ -855,6 +856,33 @@ fn imap_windows_connection_abort_is_retryable_for_polling() {
 }
 
 #[test]
+fn imap_localized_broken_pipe_is_retryable_for_polling() {
+    // Issue #134: Linux reports EPIPE in the system language.
+    let error = pebble_core::PebbleError::Network(
+        "SELECT failed: io: 断开的管道 (os error 32)".to_string(),
+    );
+
+    assert!(is_retryable_imap_connection_error(&error));
+}
+
+#[test]
+fn imap_unrelated_os_error_numbers_are_not_retryable() {
+    let error = pebble_core::PebbleError::Network(
+        "SELECT failed: io: something (os error 320)".to_string(),
+    );
+
+    assert!(!is_retryable_imap_connection_error(&error));
+}
+
+#[test]
+fn imap_deletion_of_every_local_message_needs_a_second_look_only_when_server_is_not_empty() {
+    assert!(imap_deletion_needs_second_look(12, 12, 12));
+    assert!(!imap_deletion_needs_second_look(12, 12, 0));
+    assert!(!imap_deletion_needs_second_look(3, 12, 9));
+    assert!(!imap_deletion_needs_second_look(0, 0, 5));
+}
+
+#[test]
 fn imap_rustls_unexpected_eof_is_retryable_for_polling() {
     let error = pebble_core::PebbleError::Network(
             "SELECT failed: io: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
@@ -961,6 +989,24 @@ fn missing_imap_selection_preserves_legacy_all_folder_sync() {
 }
 
 #[test]
+fn new_imap_accounts_default_to_standard_folders() {
+    let folders = [
+        test_folder(Some(pebble_core::FolderRole::Inbox), "INBOX"),
+        test_folder(Some(pebble_core::FolderRole::Sent), "[Gmail]/Sent Mail"),
+        test_folder(Some(pebble_core::FolderRole::Drafts), "Drafts"),
+        test_folder(Some(pebble_core::FolderRole::Archive), "Archive"),
+        test_folder(Some(pebble_core::FolderRole::Trash), "Trash"),
+        test_folder(Some(pebble_core::FolderRole::Spam), "Junk"),
+        test_folder(None, "Newsletters"),
+    ];
+
+    assert_eq!(
+        default_imap_folder_remote_ids(&folders),
+        vec!["[Gmail]/Sent Mail", "Drafts", "Archive", "Trash"]
+    );
+}
+
+#[test]
 fn history_page_ranges_empty_mailbox_has_no_pages() {
     assert_eq!(history_page_ranges(0, 200), Vec::<(u32, u32)>::new());
 }
@@ -1064,4 +1110,178 @@ fn imap_full_poll_targets_all_remote_folders() {
         &local,
         ImapPollScope::Full
     ));
+}
+
+#[test]
+fn imap_inbox_check_waits_for_the_idle_interval_while_idle_runs() {
+    let policy = imap_poll_policy(&SyncConfig::default());
+    let ctx = |consecutive_failures| crate::realtime_policy::RealtimeContext {
+        app_foreground: true,
+        recent_activity: true,
+        consecutive_failures,
+    };
+    let idle_check = Some(Duration::from_secs(120));
+
+    // Without IDLE the policy decides; with it, the check is a safety net.
+    assert_eq!(
+        imap_inbox_check_delay(&policy, ctx(0), None),
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        imap_inbox_check_delay(&policy, ctx(0), idle_check),
+        Duration::from_secs(120)
+    );
+    // Failures still back off past the IDLE interval.
+    assert_eq!(
+        imap_inbox_check_delay(&policy, ctx(4), idle_check),
+        Duration::from_secs(240)
+    );
+}
+
+#[test]
+fn startup_connect_retries_network_errors_but_not_rejected_logins() {
+    assert!(is_retryable_startup_connect_error(&PebbleError::Network(
+        "TCP connect to imap.example.com:993 failed: No such host is known. (os error 11001)"
+            .to_string()
+    )));
+    assert!(is_retryable_startup_connect_error(&PebbleError::Network(
+        "TCP connect to 127.0.0.1:7890 timed out after 10s".to_string()
+    )));
+    assert!(!is_retryable_startup_connect_error(&PebbleError::Auth(
+        "IMAP login failed: NO LOGIN failed".to_string()
+    )));
+}
+
+fn network_error() -> PebbleError {
+    PebbleError::Network("TCP connect failed: Connection refused (os error 10061)".to_string())
+}
+
+fn fresh_runtime() -> RealtimeRuntimeState {
+    RealtimeRuntimeState::new(Duration::from_secs(60), Instant::now())
+}
+
+#[tokio::test]
+async fn connect_until_ready_retries_until_the_connection_works() {
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let mut failures = 0;
+    let (_stop_tx, mut stop_rx) = watch::channel(false);
+
+    let outcome = connect_until_ready(
+        || {
+            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if attempt < 2 {
+                    Err(network_error())
+                } else {
+                    Ok(())
+                }
+            }
+        },
+        |_| {
+            failures += 1;
+            Some(Duration::from_millis(5))
+        },
+        &mut stop_rx,
+        &mut None,
+        &mut fresh_runtime(),
+    )
+    .await;
+
+    assert_eq!(outcome, StartupConnect::Connected);
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(failures, 2);
+}
+
+#[tokio::test]
+async fn connect_until_ready_gives_up_when_the_failure_is_not_retried() {
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let (_stop_tx, mut stop_rx) = watch::channel(false);
+
+    let outcome = connect_until_ready(
+        || {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(PebbleError::Auth("IMAP login failed".to_string())) }
+        },
+        |_| None,
+        &mut stop_rx,
+        &mut None,
+        &mut fresh_runtime(),
+    )
+    .await;
+
+    assert_eq!(outcome, StartupConnect::GaveUp);
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Focus, network back and Sync now retry at once instead of waiting out
+/// the backoff; a blur only updates the foreground state.
+#[tokio::test]
+async fn connect_until_ready_retries_at_once_when_asked_to_sync() {
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (_stop_tx, mut stop_rx) = watch::channel(false);
+    let (trigger_tx, trigger_rx) = mpsc::unbounded_channel();
+    let counted = Arc::clone(&attempts);
+    let task = tokio::spawn(async move {
+        let mut trigger_rx = Some(trigger_rx);
+        let mut runtime = fresh_runtime();
+        let outcome = connect_until_ready(
+            || {
+                let attempt = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if attempt == 0 {
+                        Err(network_error())
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            |_| Some(Duration::from_secs(3600)),
+            &mut stop_rx,
+            &mut trigger_rx,
+            &mut runtime,
+        )
+        .await;
+        (outcome, runtime.context(0, Instant::now()).app_foreground)
+    });
+
+    trigger_tx.send(SyncTrigger::WindowBlur).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a blur must not retry"
+    );
+    trigger_tx.send(SyncTrigger::WindowFocus).unwrap();
+
+    let (outcome, foreground) = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("focus must retry without waiting out the backoff")
+        .unwrap();
+    assert_eq!(outcome, StartupConnect::Connected);
+    assert!(foreground, "the triggers still update the runtime state");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn connect_until_ready_stops_while_waiting_to_retry() {
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        connect_until_ready(
+            || async { Err(network_error()) },
+            |_| Some(Duration::from_secs(3600)),
+            &mut stop_rx,
+            &mut None,
+            &mut fresh_runtime(),
+        )
+        .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    stop_tx.send(true).unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("stop must end the wait")
+        .unwrap();
+    assert_eq!(outcome, StartupConnect::Stopped);
 }

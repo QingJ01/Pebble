@@ -857,8 +857,10 @@ fn process_img_tag(
     trackers_blocked: &mut Vec<TrackerInfo>,
     images_blocked: &mut u32,
 ) -> ImgAction {
-    // Only explicitly disabling privacy bypasses image/tracker blocking.
-    if matches!(mode, PrivacyMode::Off) {
+    // Privacy Off and a fully trusted sender ("Trust sender") keep every
+    // image, trackers included. The caller resolves TrustSender only for a
+    // sender the user saved as fully trusted.
+    if matches!(mode, PrivacyMode::Off | PrivacyMode::TrustSender(_)) {
         return ImgAction::Keep;
     }
 
@@ -1338,29 +1340,39 @@ mod tests {
     }
 
     #[test]
-    fn trust_sender_still_blocks_tracking_pixels() {
+    fn trust_sender_keeps_tracking_pixels() {
         let guard = PrivacyGuard::new();
         let html = r#"<p>Hello</p><img src="https://tracker.example.com/pixel.gif" width="1" height="1"><p>World</p>"#;
         let result = guard.render_safe_html(
             html,
             &PrivacyMode::TrustSender("trusted@example.com".to_string()),
         );
-        assert!(!result.html.contains("tracker.example.com"));
-        assert_eq!(result.trackers_blocked.len(), 1);
+        assert!(result.html.contains("tracker.example.com"));
+        assert!(result.trackers_blocked.is_empty());
         assert_eq!(result.images_blocked, 0);
     }
 
     #[test]
-    fn trust_sender_still_blocks_known_tracker_domains() {
+    fn trust_sender_keeps_known_tracker_domains() {
         let guard = PrivacyGuard::new();
         let html = r#"<p>Hello</p><img src="https://tracking.mailchimp.com/open.gif" width="100" height="50"><p>World</p>"#;
         let result = guard.render_safe_html(
             html,
             &PrivacyMode::TrustSender("trusted@example.com".to_string()),
         );
-        assert!(!result.html.contains("mailchimp.com"));
-        assert_eq!(result.trackers_blocked.len(), 1);
+        assert!(result.html.contains("mailchimp.com"));
+        assert!(result.trackers_blocked.is_empty());
         assert_eq!(result.images_blocked, 0);
+    }
+
+    #[test]
+    fn load_once_still_blocks_trackers() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<img src="https://tracker.example.com/p.gif" width="1" height="1"><img src="https://tracking.mailchimp.com/open.gif" width="100" height="50">"#;
+        let result = guard.render_safe_html(html, &PrivacyMode::LoadOnce);
+        assert!(!result.html.contains("tracker.example.com"));
+        assert!(!result.html.contains("mailchimp.com"));
+        assert_eq!(result.trackers_blocked.len(), 2);
     }
 
     #[test]
@@ -1529,6 +1541,21 @@ mod tests {
         let guard = PrivacyGuard::new();
         let html = r#"<html><head><style>@import url("https://cdn.example.com/mail.css"); .hero{color:red} .tracking{background:url("https://tracker.example.com/pixel")}</style></head><body><p class="hero tracking">Visible body</p></body></html>"#;
         let result = guard.render_safe_html(html, &PrivacyMode::LoadOnce);
+
+        assert!(result.html.contains(".hero{color:red}"));
+        assert!(!result.html.contains("@import"));
+        assert!(!result.html.contains("cdn.example.com"));
+        assert!(!result.html.contains("tracker.example.com"));
+    }
+
+    #[test]
+    fn trust_sender_still_filters_remote_loads_from_embedded_style_tags() {
+        let guard = PrivacyGuard::new();
+        let html = r#"<html><head><style>@import url("https://cdn.example.com/mail.css"); .hero{color:red} .tracking{background:url("https://tracker.example.com/pixel")}</style></head><body><p class="hero tracking">Visible body</p></body></html>"#;
+        let result = guard.render_safe_html(
+            html,
+            &PrivacyMode::TrustSender("trusted@example.com".to_string()),
+        );
 
         assert!(result.html.contains(".hero{color:red}"));
         assert!(!result.html.contains("@import"));

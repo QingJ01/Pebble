@@ -43,7 +43,8 @@ impl Store {
 
     /// Apply thread merges in order inside one write transaction: every
     /// message of the account filed under one of a merge's aliases moves to
-    /// its thread id. Returns the ids of the messages that changed.
+    /// its thread id, and so do follow-ups waiting in an alias thread.
+    /// Returns the ids of the messages that changed.
     pub fn merge_thread_aliases(
         &self,
         account_id: &str,
@@ -61,8 +62,13 @@ impl Store {
                      WHERE account_id = ?2 AND thread_id = ?3
                      RETURNING id",
                 )?;
+                let mut watches = tx.prepare(
+                    "UPDATE thread_watches SET thread_id = ?1
+                     WHERE account_id = ?2 AND thread_id = ?3",
+                )?;
                 for (thread_id, aliases) in merges {
                     for alias in aliases {
+                        watches.execute(params![thread_id, account_id, alias])?;
                         let ids = stmt
                             .query_map(params![thread_id, account_id, alias], |row| {
                                 row.get::<_, String>(0)
@@ -80,7 +86,8 @@ impl Store {
     }
 
     /// Re-file stored messages under the given thread ids. Each entry is
-    /// `(local_message_id, thread_id)`. Returns the local ids that changed.
+    /// `(local_message_id, thread_id)`; open follow-ups created from a moved
+    /// message move with it. Returns the local ids that changed.
     pub fn assign_thread_ids(
         &self,
         account_id: &str,
@@ -98,8 +105,14 @@ impl Store {
                      WHERE id = ?2 AND account_id = ?3
                        AND (thread_id IS NULL OR thread_id <> ?1)",
                 )?;
+                let mut watches = tx.prepare(
+                    "UPDATE thread_watches SET thread_id = ?1
+                     WHERE anchor_message_id = ?2 AND account_id = ?3
+                       AND status IN ('active', 'paused')",
+                )?;
                 for (message_id, thread_id) in assignments {
                     if stmt.execute(params![thread_id, message_id, account_id])? > 0 {
+                        watches.execute(params![thread_id, message_id, account_id])?;
                         changed.push(message_id.clone());
                     }
                 }

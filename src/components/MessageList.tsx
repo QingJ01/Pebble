@@ -23,6 +23,7 @@ import Button from "./ui/Button";
 import { MessageListSkeleton } from "./Skeleton";
 import { prefetchMessage } from "@/hooks/useMessageLoader";
 import { trackMailDrag } from "@/lib/mailDrag";
+import { BATCH_MOVE_EVENT } from "@/lib/vimKeys";
 import { canDropOnFolder, dropMessagesOnFolder } from "@/lib/mailDragMove";
 import { defaultPrivacyMode } from "@/lib/privacyMode";
 import "./mail-list.css";
@@ -89,6 +90,7 @@ export default function MessageList({
   const selectAllMessages = useMailStore((s) => s.selectAllMessages);
   const clearSelection = useMailStore((s) => s.clearSelection);
   const [batchLoading, setBatchLoading] = useState(false);
+  const batchBusyRef = useRef(false);
   const confirm = useConfirmStore((s) => s.confirm);
   const activeAccountId = useMailStore((s) => s.activeAccountId);
   const activeFolderId = useMailStore((s) => s.activeFolderId);
@@ -214,8 +216,24 @@ export default function MessageList({
     const target = event.target as HTMLElement;
     const onRow = target === event.currentTarget || target.getAttribute("role") === "option";
     if (!onRow || event.altKey) return;
-    const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     const bindings = useShortcutStore.getState().bindings;
+    // Ctrl/⌘+A selects every loaded message, like the toolbar's Select all
+    // (#143). Only from the list: in the reader it still selects text, and a
+    // user shortcut on the same keys wins. Layouts without Latin letters
+    // (Cyrillic, Greek…) use the physical A key, as the browser's own
+    // select-all does; on AZERTY that key types Q, so Latin keys go by `key`.
+    const letter = /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : event.code === "KeyA" ? "a" : "";
+    if (
+      (event.ctrlKey || event.metaKey) && !event.shiftKey && letter === "a"
+      && !Object.values(bindings).some((keys) => matchesBinding(event, keys))
+    ) {
+      event.preventDefault();
+      if (messageIds.length > 0) {
+        useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(messageIds) });
+      }
+      return;
+    }
+    const current = effectiveActiveId ? indexById.get(effectiveActiveId) ?? 0 : 0;
     let next: number | null = null;
     if (event.key === "ArrowDown" || matchesBinding(event, bindings["next-message"])) next = current + 1;
     else if (event.key === "ArrowUp" || matchesBinding(event, bindings["prev-message"])) next = current - 1;
@@ -266,6 +284,21 @@ export default function MessageList({
       onSelectMessage(id);
     }
   }
+
+  // Hooks must stay above the early returns below (React error #300).
+  const handleMoveActionRef = useRef(handleMoveAction);
+  useEffect(() => {
+    handleMoveActionRef.current = handleMoveAction;
+  });
+  // Vim keys (e / Delete / dd on a bulk selection) run the toolbar's action.
+  useEffect(() => {
+    const onBatchMove = (event: Event) => {
+      const kind = (event as CustomEvent<unknown>).detail;
+      if (kind === "archive" || kind === "trash") void handleMoveActionRef.current(kind);
+    };
+    document.addEventListener(BATCH_MOVE_EVENT, onBatchMove);
+    return () => document.removeEventListener(BATCH_MOVE_EVENT, onBatchMove);
+  }, []);
 
   if (loading) {
     return <MessageListSkeleton />;
@@ -320,8 +353,11 @@ export default function MessageList({
   }
 
   async function handleMoveAction(kind: "archive" | "trash") {
+    // A ref, not batchLoading: keyboard requests can arrive before a re-render.
+    if (batchBusyRef.current) return;
     const targets = selectedMessages();
     if (targets.length === 0) return;
+    batchBusyRef.current = true;
     setBatchLoading(true);
     try {
       const result = await runMailAction(queryClient, kind, targets, {
@@ -337,6 +373,7 @@ export default function MessageList({
         else clearSelection();
       }
     } finally {
+      batchBusyRef.current = false;
       setBatchLoading(false);
     }
   }

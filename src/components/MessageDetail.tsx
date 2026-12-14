@@ -21,6 +21,9 @@ import { toastError, useToastStore } from "@/stores/toast.store";
 import { useUIStore } from "@/stores/ui.store";
 import SelectionActionPopover from "./SelectionActionPopover";
 import ContactAddressAction from "./ContactAddressAction";
+import SenderNotifyAction from "@/features/notify/SenderNotifyAction";
+import FollowUpButton from "@/features/agent/FollowUpButton";
+import AskPebbleButton from "@/features/agent/AskPebbleButton";
 import MessageParticipants from "./MessageParticipants";
 import IconButton from "./ui/IconButton";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
@@ -284,6 +287,13 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
           onMessageUpdate={setMessage}
         />
         <div className="reader-toolbar__end">
+          <AskPebbleButton
+            accountId={message.account_id}
+            messageId={message.id}
+            subject={message.subject}
+            from={message.from_name || message.from_address}
+          />
+          <FollowUpButton accountId={message.account_id} messageId={message.id} threadId={message.thread_id} />
           <IconButton
             ref={snoozeButtonRef}
             size="md"
@@ -337,6 +347,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
               name={message.from_name}
               address={message.from_address}
             />
+            <SenderNotifyAction accountId={message.account_id} address={message.from_address} />
             <span className="reader-sender-card__date">
               {formatFullDate(message.date, i18n?.language)}
             </span>
@@ -351,6 +362,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
           rendered={rendered}
           onLoadImages={handleLoadImages}
           onTrustSender={handleTrustSender}
+          canTrust={!!message?.from_address.trim()}
         />
       )}
 

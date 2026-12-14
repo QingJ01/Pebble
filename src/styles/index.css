@@ -87,8 +87,10 @@
    .menu-item, .dialog-panel(+__header/__body/__footer), .chip.
    ────────────────────────────────────────────────────────── */
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+  /* Latin fonts must come before CJK ones: CJK fonts draw curly quotes (’ “) full-width. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell,
+    "DejaVu Sans", "Liberation Sans", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
   --font-xs: 11px;
   --font-sm: 12px;
@@ -944,7 +946,23 @@ textarea:focus-visible {
 }
 .compose-field-control:focus,
 .compose-field-control:focus-visible { outline: none; }
-.compose-field-control--select { cursor: pointer; }
+/* Drop the native pop-up look (WebKit draws a beveled macOS button) so the
+   sender field matches the flat To/Subject rows; chevron as in .select. */
+.compose-field-control--select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: calc(var(--space-2) + 18px);
+  cursor: pointer;
+  text-overflow: ellipsis;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--color-text-secondary) 50%),
+    linear-gradient(135deg, var(--color-text-secondary) 50%, transparent 50%);
+  background-position:
+    calc(100% - 14px) 50%,
+    calc(100% - 10px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+}
 .compose-field-row__actions {
   display: flex;
   flex-shrink: 0;

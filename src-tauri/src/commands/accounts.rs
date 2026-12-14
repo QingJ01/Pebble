@@ -438,11 +438,12 @@ pub async fn add_account(
             s.provider = Some(provider_slug.to_string());
             s.sync_range_days = request.sync_range_days;
             s.sync_since = pebble_store::accounts::sync_range_cutoff(request.sync_range_days, now);
-            // New IMAP accounts start with Inbox only. Users can opt into
-            // additional mailboxes from the account editor after the account
-            // exists and its saved credentials can be used for IMAP LIST.
+            // New IMAP accounts start with Inbox; the first sync adds the
+            // standard folders (Sent, Drafts…) once IMAP LIST can find them.
+            // Users can change the selection from the account editor.
             if provider == ProviderType::Imap {
                 s.selected_imap_folder_remote_ids = Some(Vec::new());
+                s.imap_default_folders_pending = true;
             }
         })?;
         Ok(())
@@ -973,6 +974,9 @@ pub async fn delete_account(
     //    queued pending ops and search work). If this fails nothing else has
     //    been touched, so the account stays fully usable.
     state.store.delete_account(&account_id)?;
+    if let Err(e) = state.store.remove_account_from_mcp_grants(&account_id) {
+        tracing::warn!("Failed to drop the account from MCP grants: {e}");
+    }
 
     // 4. Remove all documents from the search index. A failure here only
     //    leaves stale hits for rows that no longer exist.

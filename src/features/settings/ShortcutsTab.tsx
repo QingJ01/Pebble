@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { formatShortcut, useShortcutStore } from "@/stores/shortcut.store";
 import { eventToKeyString } from "@/hooks/useKeyboard";
 import Button from "@/components/ui/Button";
+import Checkbox from "@/components/ui/Checkbox";
+import { VIM_FIRST_KEYS_AS_BINDINGS, VIM_HELP } from "@/lib/vimKeys";
 import { SettingsList, SettingsListRow, SettingsNotice, SettingsSection } from "./SettingsLayout";
 
 const ACTION_I18N_MAP: Record<string, string> = {
@@ -14,6 +16,7 @@ const ACTION_I18N_MAP: Record<string, string> = {
   "open-message": "shortcuts.openMessage",
   "toggle-star": "shortcuts.toggleStar",
   "archive-message": "shortcuts.archiveMessage",
+  "delete-message": "shortcuts.deleteMessage",
   "toggle-view-inbox": "shortcuts.toggleView",
   "toggle-view-kanban": "shortcuts.moveToKanban",
   "compose-new": "shortcuts.composeNew",
@@ -31,27 +34,110 @@ const ACTION_I18N_MAP: Record<string, string> = {
 const SHORTCUT_GROUPS = [
   { categoryKey: "shortcuts.general", actions: ["command-palette", "close-modal", "open-cloud-settings", "toggle-notifications"] },
   { categoryKey: "shortcuts.navigation", actions: ["next-message", "prev-message", "open-message", "open-search", "focus-search"] },
-  { categoryKey: "shortcuts.mailActions", actions: ["compose-new", "reply", "reply-all", "forward", "toggle-star", "archive-message", "toggle-view-inbox", "toggle-view-kanban"] },
+  { categoryKey: "shortcuts.mailActions", actions: ["compose-new", "reply", "reply-all", "forward", "toggle-star", "archive-message", "delete-message", "toggle-view-inbox", "toggle-view-kanban"] },
   { categoryKey: "shortcuts.translate", actions: ["translate-selection", "toggle-bilingual"] },
 ];
 
 
 /** Fixed (not rebindable) shortcuts that only apply inside a specific view. */
-const FIXED_SHORTCUTS: Array<{ id: string; labelKey: string; fallback: string; keys: string }> = [
-  { id: "compose-send", labelKey: "shortcuts.composeSend", fallback: "Send message (in compose)", keys: "Ctrl+Enter" },
+const FIXED_SHORTCUT_GROUPS: Array<{
+  categoryKey: string;
+  categoryFallback: string;
+  /** yieldsToBindings: off while one of the user's own shortcuts uses the same keys. */
+  rows: Array<{ id: string; labelKey: string; fallback: string; keys: string; yieldsToBindings?: boolean }>;
+}> = [
+  {
+    categoryKey: "shortcuts.mailList",
+    categoryFallback: "Mail list",
+    rows: [
+      { id: "select-all-messages", labelKey: "shortcuts.selectAllMessages", fallback: "Select all messages (in the mail list)", keys: "Ctrl+A", yieldsToBindings: true },
+    ],
+  },
+  {
+    categoryKey: "shortcuts.compose",
+    categoryFallback: "Compose",
+    rows: [
+      { id: "compose-send", labelKey: "shortcuts.composeSend", fallback: "Send message (in compose)", keys: "Ctrl+Enter" },
+    ],
+  },
 ];
 
-function FixedShortcutRow({ labelKey, fallback, keys }: { labelKey: string; fallback: string; keys: string }) {
+function FixedShortcutRow({ labelKey, fallback, keys, yieldsToBindings }: {
+  labelKey: string;
+  fallback: string;
+  keys: string;
+  yieldsToBindings?: boolean;
+}) {
   const { t } = useTranslation();
+  const bindings = useShortcutStore((s) => s.bindings);
+  const overriddenBy = yieldsToBindings
+    ? Object.entries(bindings).find(([, bound]) => bound.toLowerCase() === keys.toLowerCase())?.[0]
+    : undefined;
   return (
     <SettingsListRow
       title={t(labelKey, fallback)}
+      meta={overriddenBy
+        ? t("shortcuts.fixedOverridden", {
+          action: t(ACTION_I18N_MAP[overriddenBy] ?? overriddenBy),
+          defaultValue: "Off: your shortcut for {{action}} uses the same keys.",
+        })
+        : undefined}
       actions={
         <kbd className="settings-kbd" title={t("shortcuts.fixedBinding", "This shortcut can't be changed")}>
           {formatShortcut(keys)}
         </kbd>
       }
     />
+  );
+}
+
+function VimKeysList() {
+  const { t } = useTranslation();
+  const vimMode = useShortcutStore((s) => s.vimMode);
+  const setVimMode = useShortcutStore((s) => s.setVimMode);
+  const bindings = useShortcutStore((s) => s.bindings);
+  const blocking = Object.entries(bindings).filter(
+    ([, keys]) => keys && VIM_FIRST_KEYS_AS_BINDINGS.has(keys.toLowerCase()),
+  );
+  const keysFor = (row: (typeof VIM_HELP)[number]) =>
+    row.actions
+      ? row.actions.map((action) => formatShortcut(bindings[action] ?? "")).join(" / ")
+      : row.shortcuts
+        ? row.shortcuts.map((keys) => formatShortcut(keys)).join(" / ")
+        : row.keys;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+      <h4 className="settings-subheading">{t("shortcuts.vim.title", "Vim keys")}</h4>
+      <SettingsList>
+        <SettingsListRow
+          title={
+            <Checkbox
+              checked={vimMode}
+              onChange={(e) => setVimMode(e.target.checked)}
+              label={t("shortcuts.vim.enable", "Enable vim keys")}
+            />
+          }
+          meta={t("shortcuts.vim.description", "Press sequences like d d or g i within one second. Your own shortcuts above take priority.")}
+        />
+        {vimMode && blocking.map(([action, keys]) => (
+          <SettingsListRow
+            key={`conflict-${action}`}
+            title={t("shortcuts.vim.blocked", {
+              action: t(ACTION_I18N_MAP[action] ?? action),
+              keys: formatShortcut(keys),
+              defaultValue: "{{keys}} is your shortcut for {{action}}, so vim keys starting with it won't work.",
+            })}
+          />
+        ))}
+        {vimMode && VIM_HELP.map((row) => (
+          <SettingsListRow
+            key={row.labelKey}
+            title={t(row.labelKey, row.fallback)}
+            actions={<kbd className="settings-kbd">{keysFor(row)}</kbd>}
+          />
+        ))}
+      </SettingsList>
+    </div>
   );
 }
 
@@ -205,14 +291,24 @@ export default function ShortcutsTab() {
             </div>
           ))}
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
-            <h4 className="settings-subheading">{t("shortcuts.compose", "Compose")}</h4>
-            <SettingsList>
-              {FIXED_SHORTCUTS.map((shortcut) => (
-                <FixedShortcutRow key={shortcut.id} labelKey={shortcut.labelKey} fallback={shortcut.fallback} keys={shortcut.keys} />
-              ))}
-            </SettingsList>
-          </div>
+          <VimKeysList />
+
+          {FIXED_SHORTCUT_GROUPS.map((group) => (
+            <div key={group.categoryKey} style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+              <h4 className="settings-subheading">{t(group.categoryKey, group.categoryFallback)}</h4>
+              <SettingsList>
+                {group.rows.map((shortcut) => (
+                  <FixedShortcutRow
+                    key={shortcut.id}
+                    labelKey={shortcut.labelKey}
+                    fallback={shortcut.fallback}
+                    keys={shortcut.keys}
+                    yieldsToBindings={shortcut.yieldsToBindings}
+                  />
+                ))}
+              </SettingsList>
+            </div>
+          ))}
         </div>
       </SettingsSection>
     </div>

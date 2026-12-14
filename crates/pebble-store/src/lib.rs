@@ -1,4 +1,6 @@
 pub mod accounts;
+pub mod agent;
+pub mod agent_chat;
 pub use accounts::SyncState;
 pub mod attachments;
 pub mod auth_data;
@@ -9,8 +11,10 @@ pub mod folders;
 pub mod kanban;
 pub mod labels;
 pub mod mail_archive;
+pub mod mcp;
 pub mod messages;
 pub mod migrations;
+pub mod notify;
 pub mod pending_ops;
 pub mod rules;
 pub mod scheduled_sends;

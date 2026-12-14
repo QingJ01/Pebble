@@ -43,7 +43,7 @@ jobs:
             build_script: build:windows
           - os: macos-15
             build_script: build:macos
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             build_script: build:linux
 
     steps:
