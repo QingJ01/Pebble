@@ -18,7 +18,7 @@ impl ImapProvider {
 
         macro_rules! do_store {
             ($s:expr) => {{
-                with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox)).await?;
+                select_mailbox($s, mailbox).await?;
 
                 if let Some(read) = is_read {
                     let flag_cmd = if read {
@@ -104,12 +104,7 @@ impl ImapProvider {
 
         macro_rules! do_move {
             ($s:expr) => {{
-                with_imap_timeout(
-                    "SELECT",
-                    IMAP_COMMAND_TIMEOUT_SECS,
-                    $s.select(source_mailbox),
-                )
-                .await?;
+                select_mailbox($s, source_mailbox).await?;
 
                 // Try MOVE extension first
                 match with_imap_timeout(
@@ -145,18 +140,12 @@ impl ImapProvider {
                                     "HEADER \"Message-ID\" \"{}\"",
                                     h.replace('\\', "\\\\").replace('"', "\\\"")
                                 );
-                                let dest_selected = with_imap_timeout(
-                                    "SELECT",
-                                    IMAP_COMMAND_TIMEOUT_SECS,
-                                    $s.select(dest_mailbox),
-                                )
-                                .await
-                                .is_ok();
+                                let dest_selected = select_mailbox($s, dest_mailbox).await.is_ok();
                                 if dest_selected {
-                                    already_copied = match with_imap_timeout(
+                                    already_copied = match uid_search_strict(
+                                        $s,
                                         "UID SEARCH",
-                                        IMAP_COMMAND_TIMEOUT_SECS,
-                                        $s.uid_search(criteria.as_str()),
+                                        criteria.as_str(),
                                     )
                                     .await
                                     {
@@ -169,12 +158,7 @@ impl ImapProvider {
 
                         // Re-select source (restores selection after the dest
                         // search above and in case the MOVE attempt changed state).
-                        with_imap_timeout(
-                            "SELECT",
-                            IMAP_COMMAND_TIMEOUT_SECS,
-                            $s.select(source_mailbox),
-                        )
-                        .await?;
+                        select_mailbox($s, source_mailbox).await?;
 
                         if !already_copied {
                             with_imap_timeout(
@@ -242,13 +226,8 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
-        let hits = with_imap_timeout(
-            "UID SEARCH",
-            IMAP_COMMAND_TIMEOUT_SECS,
-            sess.uid_search(criteria.as_str()),
-        )
-        .await?;
+        select_mailbox(sess, mailbox).await?;
+        let hits = uid_search_strict(sess, "UID SEARCH", criteria.as_str()).await?;
         if hits.len() > 1 {
             return Err(PebbleError::Sync(
                 "Message-ID matches multiple IMAP messages".into(),
@@ -268,7 +247,7 @@ impl ImapProvider {
 
         macro_rules! do_delete {
             ($s:expr) => {{
-                with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox)).await?;
+                select_mailbox($s, mailbox).await?;
 
                 let store_result = with_imap_timeout(
                     "STORE \\Deleted",
@@ -310,16 +289,12 @@ impl ImapProvider {
 
         macro_rules! do_search {
             ($s:expr) => {{
-                with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox)).await?;
+                select_mailbox($s, mailbox).await?;
 
-                let uids: Vec<u32> = with_imap_timeout(
-                    "UID SEARCH ALL",
-                    IMAP_COMMAND_TIMEOUT_SECS,
-                    $s.uid_search("ALL"),
-                )
-                .await?
-                .into_iter()
-                .collect();
+                let uids: Vec<u32> = uid_search_strict($s, "UID SEARCH ALL", "ALL")
+                    .await?
+                    .into_iter()
+                    .collect();
                 uids
             }};
         }
@@ -336,8 +311,7 @@ impl ImapProvider {
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
 
-        let mbox =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mbox = select_mailbox(sess, mailbox).await?;
 
         Ok(mbox.exists)
     }
@@ -372,9 +346,7 @@ impl ImapProvider {
 
         macro_rules! do_select {
             ($s:expr) => {{
-                let mailbox_info =
-                    with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, $s.select(mailbox))
-                        .await?;
+                let mailbox_info = select_mailbox($s, mailbox).await?;
                 ImapMailboxStatus {
                     uid_validity: mailbox_info.uid_validity,
                     highest_modseq: mailbox_info.highest_modseq,
@@ -409,8 +381,7 @@ impl ImapProvider {
         let sess = guard
             .as_mut()
             .ok_or_else(|| PebbleError::Network("Not connected".to_string()))?;
-        let mailbox_info =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, sess.select(mailbox)).await?;
+        let mailbox_info = select_mailbox(sess, mailbox).await?;
         let query = if mailbox_info.highest_modseq.is_some() {
             "(UID FLAGS MODSEQ)"
         } else {
@@ -474,9 +445,7 @@ impl ImapProvider {
 
         // Select the mailbox first.
         let mut session = sess;
-        if let Err(e) =
-            with_imap_timeout("SELECT", IMAP_COMMAND_TIMEOUT_SECS, session.select(mailbox)).await
-        {
+        if let Err(e) = select_mailbox(&mut session, mailbox).await {
             // Restore session before returning error.
             let mut guard = self.session.lock().await;
             *guard = Some(session);

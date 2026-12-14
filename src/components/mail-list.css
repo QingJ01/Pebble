@@ -336,6 +336,9 @@
 /* Batch toolbar */
 .batch-toolbar {
   display: flex;
+  /* A narrow list pane moves the actions to a second row instead of squeezing
+     the "N selected" label under the icons (#142). */
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
@@ -359,6 +362,9 @@
 }
 
 .batch-select-control span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
