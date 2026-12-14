@@ -169,6 +169,17 @@ describe("Move To", () => {
     fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","junk"));
   });
+  it("filters only once IME composition ends, and leaves the arrows to the IME while composing", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,folder("work",{name:"工作"})]);
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"工作"});
+    const search=screen.getByRole("combobox",{name:"Destination"}) as HTMLInputElement;
+    fireEvent.compositionStart(search);fireEvent.change(search,{target:{value:"gong"}});
+    expect(search.value).toBe("gong");expect(screen.getAllByRole("option")).toHaveLength(3);expect(screen.queryByText("No folders match")).toBeNull();
+    fireEvent.keyDown(search,{key:"ArrowDown",keyCode:229});fireEvent.keyDown(search,{key:"ArrowUp",isComposing:true});fireEvent.keyDown(search,{key:"Escape",isComposing:true});
+    expect(screen.getAllByRole("option").some((o)=>o.getAttribute("aria-selected")==="true")).toBe(false);expect(search.value).toBe("gong");expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.compositionEnd(search,{target:{value:"工作"}});
+    const opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["工作"]);expect(opts[0].getAttribute("aria-selected")).toBe("true");
+  });
   it("Escape in the search box clears the text first, then closes the dialog", async () => {
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
     const search=screen.getByRole("combobox",{name:"Destination"}) as HTMLInputElement;search.focus();fireEvent.change(search,{target:{value:"tar"}});

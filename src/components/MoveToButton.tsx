@@ -77,8 +77,13 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const unsupportedSource = context?.provider === "gmail" && sourceFolder && !gmailMutableFolder(sourceFolder);
   const loading = foldersLoading || contextLoading;
   const hasError = folderError || contextError;
+  // `typed` is what the search box shows; `filter` is applied to the list, but not while an IME
+  // (Pinyin, Kana…) is composing, so the list doesn't flicker through the Latin letters being composed.
+  const [typed,setTyped] = useState("");
   const [filter,setFilter] = useState("");
+  const composing = useRef(false);
   const [active,setActive] = useState(-1);
+  const applyFilter = (value: string) => {setFilter(value);setActive(-1);};
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const query = filter.trim().toLowerCase();
@@ -128,20 +133,19 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
       </select></label>}
       <label>{t("folderManagement.destination", "Destination")}<input className="input" type="search" data-autofocus autoComplete="off" placeholder={t("folderManagement.filterFolders", "Search folders")}
         role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls={listId} aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-        disabled={busy || !!result} value={filter} onChange={(e) => {setFilter(e.target.value);setActive(-1);}}
+        disabled={busy || !!result} value={typed} onChange={(e) => {setTyped(e.target.value);if (!composing.current) applyFilter(e.target.value);}}
+        onCompositionStart={() => {composing.current = true;}} onCompositionEnd={(e) => {composing.current = false;applyFilter(e.currentTarget.value);}}
         onKeyDown={(e) => {
+          if (e.key === "Enter") e.preventDefault();
+          // While an IME composes, Enter, Escape and the arrows confirm, cancel or pick candidates:
+          // they must not move mail, close the dialog or move the highlight. 229 covers WebKit.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") {
             // The overlay stack leaves Escape to an expanded combobox, so the dialog closes here.
             e.preventDefault();e.stopPropagation();
-            if (filter) {setFilter("");setActive(-1);} else if (!busy) onClose();
-            return;
-          }
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {e.preventDefault();step(e.key === "ArrowDown" ? 1 : -1);return;}
-          if (e.key !== "Enter") return;
-          e.preventDefault();
-          // Enter that confirms an IME candidate (Pinyin, Kana…) must not move mail; 229 covers WebKit.
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (activeIndex >= 0) void move(destinations[activeIndex].folder);
+            if (typed) {setTyped("");applyFilter("");} else if (!busy) onClose();
+          } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {e.preventDefault();step(e.key === "ArrowDown" ? 1 : -1);}
+          else if (e.key === "Enter" && activeIndex >= 0) void move(destinations[activeIndex].folder);
         }}/></label>
       {/* Clicks in the list (a disabled row, the empty line) must not take focus from the search box. */}
       <div ref={listRef} id={listId} role="listbox" aria-label={t("folderManagement.destination", "Destination")} className="scroll-region folder-picker" onMouseDown={(e) => e.preventDefault()}>
