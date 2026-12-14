@@ -54,6 +54,12 @@ export function MoveToDialog({messages, open, onClose, onMoved}: {messages: Move
   return <MovePicker messages={messages} open={open} onClose={onClose} onMoved={onMoved}/>;
 }
 
+/**
+ * Search form of a folder name: lowercased, with accents (NFD combining marks) stripped, so
+ * "cafe" finds "Café". NFC afterwards recomposes the rest (Hangul, kana), keeping its length.
+ */
+const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").normalize("NFC");
+
 function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessage[]; onMoved?: OnMoved; onClose: () => void; open?: boolean}) {
   const {t} = useTranslation();
   const client = useQueryClient();
@@ -86,12 +92,12 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
   const applyFilter = (value: string) => {setFilter(value);setActiveId(null);};
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const query = filter.trim().toLowerCase();
+  const query = fold(filter.trim());
   // Live filter: a folder matches when the query appears anywhere in its path or in the
   // name the sidebar shows for it (the localized "Spam" for an IMAP "Junk"), which is listed.
   const destinations = folderTree(folders.filter((f) => isMoveDestination(f, context?.provider)))
     .map((entry) => ({...entry, label: entry.folder.role ? folderLabel(entry.folder, t) : entry.path}))
-    .filter(({path,label}) => path.toLowerCase().includes(query) || label.toLowerCase().includes(query));
+    .filter(({path,label}) => fold(path).includes(query) || fold(label).includes(query));
   const blocked = busy || loading || !!hasError || !!result || !!unsupportedSource || (needsSource && !sourceId);
   const targetDisabled = (folder: typeof folders[number]) => blocked || ids.some((id) => memberships[id]?.includes(folder.id)) || crossesLocalBoundary(sourceFolder, folder, context?.provider);
   const usable = (i: number) => !!destinations[i] && !targetDisabled(destinations[i].folder);
@@ -121,9 +127,9 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
     finally {setBusy(false);}
   };
   const bold = (text: string) => {
-    const lower = text.toLowerCase();
-    // Lowercasing can change length (e.g. "İ"); then the index would not fit the original text.
-    const i = query && lower.length === text.length ? lower.indexOf(query) : -1;
+    const folded = fold(text);
+    // Folding can change length (e.g. an accent stored as a separate mark); then the index would not fit the original text.
+    const i = query && folded.length === text.length ? folded.indexOf(query) : -1;
     return i < 0 ? text : <>{text.slice(0,i)}<strong>{text.slice(i,i + query.length)}</strong>{text.slice(i + query.length)}</>;
   };
   return <FolderModal open={open} title={t("folderManagement.moveTo", "Move to folder")} busy={busy} onClose={onClose}>

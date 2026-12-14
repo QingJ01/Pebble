@@ -148,6 +148,13 @@ describe("Move To", () => {
     fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source","target"));
   });
+  it("ignores accents on both sides when filtering", async () => {
+    vi.mocked(listFolders).mockResolvedValue([source,target,folder("cafe",{name:"Café"}),folder("resume",{name:"Resume"})]);
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"Café"});
+    const search=screen.getByRole("combobox",{name:"Destination"});
+    fireEvent.change(search,{target:{value:"cafe"}});let opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["Café"]);expect(opts[0].querySelector("strong")?.textContent).toBe("Café");
+    fireEvent.change(search,{target:{value:"RÉSUMÉ"}});opts=screen.getAllByRole("option");expect(opts.map((o)=>o.textContent)).toEqual(["Resume"]);expect(opts[0].querySelector("strong")?.textContent).toBe("Resume");
+  });
   it("highlights nothing on open, so Enter moves nothing until the user types or presses an arrow", async () => {
     vi.mocked(listFolders).mockResolvedValue([source,target,keep]);vi.mocked(moveMailMessages).mockResolvedValue({moved_ids:["m1"],failures:[]});
     mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
