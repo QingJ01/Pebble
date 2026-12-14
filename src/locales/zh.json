@@ -251,6 +251,8 @@
     "themeSystem": "跟随系统",
     "themeSystemDesc": "自动匹配系统设置",
     "sidebarStyle": "侧边栏样式",
+    "readerToolbar": "阅读窗格工具栏",
+    "readerToolbarDesc": "打开邮件时上方显示的按钮。隐藏的按钮仍可在「更多（…）」菜单中找到；也可以在工具栏上右键修改。",
     "sidebarStyleGrouped": "按账户分组",
     "sidebarStyleGroupedDesc": "每个账户独立一组，包含全部系统和自定义文件夹，可折叠",
     "sidebarStyleClassic": "经典模式",
@@ -552,7 +554,10 @@
   "shortcuts": {
     "compose": "撰写",
     "composeSend": "发送邮件（撰写时）",
+    "mailList": "邮件列表",
+    "selectAllMessages": "全选邮件（邮件列表中）",
     "fixedBinding": "此快捷键不可修改",
+    "fixedOverridden": "已停用：「{{action}}」的快捷键用了相同的按键。",
     "title": "键盘快捷键",
     "general": "通用",
     "navigation": "导航",
@@ -610,6 +615,8 @@
   },
   "messageActions": {
     "moreActions": "更多操作",
+    "customizeToolbar": "自定义工具栏…",
+    "customizeToolbarMenu": "在工具栏中显示",
     "reply": "回复",
     "forward": "转发",
     "star": "加星标",

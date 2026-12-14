@@ -4,6 +4,7 @@ import i18n from "@/lib/i18n";
 import { getInitialLanguage, LANGUAGE_STORAGE_KEY, type Language } from "@/lib/language";
 import { profileLocalStorage, profileSessionStorage } from "@/lib/profileStorage";
 import { readStartHiddenToTrayPreference, START_HIDDEN_TO_TRAY_KEY } from "@/lib/startupVisibility";
+import { normalizeReaderToolbarHidden, type ReaderToolbarAction } from "@/lib/readerToolbar";
 import { useComposeStore } from "./compose.store";
 import { useMailStore } from "./mail.store";
 
@@ -46,6 +47,17 @@ const MIN_BACKGROUND_IMAGE_OPACITY = 0.05;
 const MAX_BACKGROUND_IMAGE_OPACITY = 1;
 const SIDEBAR_STYLE_KEY = "pebble-sidebar-style";
 const HTML_MAIL_DARK_MODE_KEY = "pebble-html-mail-dark-mode";
+
+const READER_TOOLBAR_HIDDEN_KEY = "pebble-reader-toolbar-hidden";
+
+function readReaderToolbarHidden(): ReaderToolbarAction[] {
+  try {
+    const raw: unknown = JSON.parse(profileLocalStorage.getItem(READER_TOOLBAR_HIDDEN_KEY) ?? "[]");
+    return Array.isArray(raw) ? normalizeReaderToolbarHidden(raw) : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * How HTML mail looks in the dark theme: "off" keeps it on a light card,
@@ -200,9 +212,11 @@ interface UIState {
   setPendingRuleDraftText: (text: string | null) => void;
   showFolderUnreadCount: boolean;
   setShowFolderUnreadCount: (show: boolean) => void;
+  readerToolbarHidden: ReaderToolbarAction[];
+  setReaderToolbarActionHidden: (action: ReaderToolbarAction, hidden: boolean) => void;
 }
 
-export const useUIStore = create<UIState>((set) => ({
+export const useUIStore = create<UIState>((set, get) => ({
   sidebarCollapsed: false,
   sidebarNarrowExpanded: false,
   activeView: "inbox",
@@ -370,5 +384,14 @@ export const useUIStore = create<UIState>((set) => ({
   setShowFolderUnreadCount: (show) => {
     profileLocalStorage.setItem("pebble-show-unread-count", String(show));
     set({ showFolderUnreadCount: show });
+  },
+  readerToolbarHidden: readReaderToolbarHidden(),
+  setReaderToolbarActionHidden: (action, hidden) => {
+    const current = get().readerToolbarHidden;
+    const next = normalizeReaderToolbarHidden(
+      hidden ? [...current, action] : current.filter((item) => item !== action),
+    );
+    profileLocalStorage.setItem(READER_TOOLBAR_HIDDEN_KEY, JSON.stringify(next));
+    set({ readerToolbarHidden: next });
   },
 }));
