@@ -157,6 +157,12 @@ describe("Move To", () => {
     fireEvent.keyDown(search,{key:"Enter"});
     await waitFor(()=>expect(moveMailMessages).toHaveBeenCalledWith("a",["m1"],"source",highlighted?.textContent));
   });
+  it("Escape in the search box clears the text first, then closes the dialog", async () => {
+    mount(<MoveToButton messages={[messages[0]]}/>);fireEvent.click(screen.getByRole("button",{name:"Move to folder"}));await screen.findByRole("option",{name:"target"});
+    const search=screen.getByRole("combobox",{name:"Destination"}) as HTMLInputElement;search.focus();fireEvent.change(search,{target:{value:"tar"}});
+    fireEvent.keyDown(search,{key:"Escape"});expect(search.value).toBe("");expect(screen.getAllByRole("option")).toHaveLength(2);expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(search,{key:"Escape"});expect(screen.queryByRole("dialog")).toBeNull();expect(moveMailMessages).not.toHaveBeenCalled();
+  });
   it("does not invoke a move for drafts or mixed accounts", () => {
     const {rerender}=mount(<MoveToButton messages={[{...messages[0],is_draft:true}]}/>);expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
     rerender(<QueryClientProvider client={client}><MoveToButton messages={[messages[0],{...messages[1],account_id:"b"}]}/></QueryClientProvider>);expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);expect(moveMailMessages).not.toHaveBeenCalled();
