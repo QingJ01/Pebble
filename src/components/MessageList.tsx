@@ -234,8 +234,10 @@ export default function MessageList({
       return;
     }
     // In batch mode j/k move only the cursor row, so vim x must toggle that row, not the open message.
+    // A user shortcut on X wins, as it does over every vim key.
     if (event.key === "x" && !event.ctrlKey && !event.metaKey && useShortcutStore.getState().vimMode
-      && useMailStore.getState().batchMode && effectiveActiveId) {
+      && useMailStore.getState().batchMode && effectiveActiveId
+      && !Object.values(bindings).some((keys) => matchesBinding(event, keys))) {
       event.preventDefault();
       toggleMessageSelection(effectiveActiveId);
       return;

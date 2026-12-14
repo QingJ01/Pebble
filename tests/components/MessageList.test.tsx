@@ -499,6 +499,21 @@ describe("MessageList", () => {
     }
   });
 
+  it("leaves x in batch mode to the user's shortcut when one is bound to X", () => {
+    useShortcutStore.setState({ vimMode: true, bindings: { ...DEFAULT_BINDINGS, "archive-message": "X" } });
+    try {
+      useMailStore.setState({ batchMode: true, selectedMessageIds: new Set(["m-1"]) });
+      render(
+        <MessageList messages={[makeMessage("m-1"), makeMessage("m-2")]} selectedMessageId="m-1" onSelectMessage={vi.fn()} loading={false} />,
+      );
+      fireEvent.keyDown(screen.getByTestId("message-m-1"), { key: "ArrowDown" });
+      expect(fireEvent.keyDown(screen.getByTestId("message-m-2"), { key: "x" })).toBe(true);
+      expect([...useMailStore.getState().selectedMessageIds]).toEqual(["m-1"]);
+    } finally {
+      useShortcutStore.setState({ vimMode: false, bindings: { ...DEFAULT_BINDINGS } });
+    }
+  });
+
   it("archives the batch through the shared undoable action", async () => {
     mocks.batchArchive.mockResolvedValueOnce(2);
     useMailStore.setState({
