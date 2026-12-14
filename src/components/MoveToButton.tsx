@@ -124,7 +124,7 @@ function MovePicker({messages,onMoved,onClose,open = true}: {messages: MoveMessa
         <option value="">{t("folderManagement.chooseSource", "Choose the label to remove")}</option>
         {folderTree(commonSources).map(({folder,path}) => <option key={folder.id} value={folder.id}>{path}</option>)}
       </select></label>}
-      <label>{t("folderManagement.destination", "Destination")}<input className="input" type="search" autoFocus autoComplete="off" placeholder={t("folderManagement.filterFolders", "Search folders")}
+      <label>{t("folderManagement.destination", "Destination")}<input className="input" type="search" data-autofocus autoComplete="off" placeholder={t("folderManagement.filterFolders", "Search folders")}
         role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls={listId} aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
         disabled={busy || !!result} value={filter} onChange={(e) => {setFilter(e.target.value);setActive(-1);}}
         onKeyDown={(e) => {
