@@ -110,11 +110,13 @@
   background-color: var(--color-fill-selected);
 }
 
-.message-list-row--cursor {
+/* Keyboard cursor while picking messages (batch mode). Shown only while the
+   list has focus: x acts on this row there, and on the open message elsewhere. */
+.message-list-scroll:focus-within .message-list-row--cursor {
   box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
-.message-list-row--cursor[aria-selected="false"] {
+.message-list-scroll:focus-within .message-list-row--cursor[aria-selected="false"] {
   background-color: var(--color-fill-hover);
 }
 
