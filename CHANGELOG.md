@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added a portable Windows build, `Pebble_<version>_x64-portable.zip`: unzip and run `Pebble.exe`, no installer needed (#146).
 - The reading pane toolbar can be customized: right-click it, use Customize toolbar… in its More menu, or go to Settings → Appearance to hide Reply all, Forward, Star, Archive, Move or Add to kanban. Hidden buttons stay in the More menu (#144).
 - Ctrl+A (⌘A on macOS) in the mail list selects every loaded message (#143).
+- Move to folder has a search box instead of a drop-down: type any part of a folder's path or of the name the sidebar shows (such as Spam), pick with ↑/↓ and press Enter to move. Accents are ignored (#135).
 
 ### Fixed
 
