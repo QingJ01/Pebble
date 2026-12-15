@@ -113,7 +113,7 @@ Pebble 是用 Rust、Tauri 和 React 构建的桌面邮件客户端。邮件、�
 | Windows | `Pebble_<版本>_x64-setup.exe`（安装版）或 `Pebble_<版本>_x64-portable.zip`（解压后运行 `Pebble.exe`） |
 | macOS（Apple 芯片） | `Pebble_<版本>_aarch64-arm64.dmg` |
 | macOS（Intel） | `Pebble_<版本>_x64-x64.dmg` |
-| Linux | `.AppImage`、`.deb` 或 `.rpm` |
+| Linux | `pebble-mail_<版本>_amd64.AppImage`、`pebble-mail_<版本>_amd64.deb`、`pebble-mail-<版本>-1.x86_64.rpm` |
 
 每个文件都附有对应的 `.sha256` 校验文件。
 
@@ -128,6 +128,22 @@ Arch Linux 用户可以从 AUR 安装 `pebble-bin`：
 ```bash
 yay -S pebble-bin
 ```
+
+在 Fedora 等基于 rpm 的发行版上，旧版本的软件包名为 `pebble`，而 Fedora 的 Let's Encrypt ACME 测试服务器也使用这个名字，因此 `dnf upgrade` 可能会把 Pebble 替换掉（[#114](https://github.com/QingJ01/Pebble/issues/114)）。现在软件包名为 `pebble-mail`。切换时先安装新的 rpm，邮件和设置都会保留：
+
+```bash
+sudo dnf install ./pebble-mail-<版本>-1.x86_64.rpm
+```
+
+然后查看系统中名为 `pebble` 的软件包是什么（如果有的话）：
+
+```bash
+rpm -qi pebble
+```
+
+只有当它是旧的 Pebble 邮件客户端，即 `Version` 以 `0.` 开头（例如 `0.2.1`）时，才用 `sudo dnf remove pebble` 卸载它。如果它是 Let's Encrypt 的 ACME 测试服务器，或者你不确定，就保留它，它不会影响 `pebble-mail`。
+
+如果之前把 Pebble 固定在了程序坞或任务栏，切换后请重新固定。如果 Pebble 是默认邮件应用，旧软件包卸载后，Pebble 会在下次启动时把该设置改到新软件包上。
 
 ### 添加账户
 

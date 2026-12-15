@@ -7,6 +7,9 @@ mod deadlines;
 mod events;
 #[cfg(test)]
 mod ipc_bindings;
+// Linux-only at runtime; also built for tests so its logic is tested everywhere.
+#[cfg(any(target_os = "linux", test))]
+mod linux_migration;
 mod mcp;
 mod model_triage;
 mod proactive;
@@ -586,10 +589,13 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             restore_main_window(app);
         }));
-        builder = builder.plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None::<Vec<&str>>,
-        ));
+        // The builder's macOS default is MacosLauncher::LaunchAgent, as before.
+        let autostart = tauri_plugin_autostart::Builder::new();
+        // Linux packages are named "Pebble Mail" (tauri.linux.conf.json); keep the
+        // autostart entry at its old name so existing registrations are found.
+        #[cfg(target_os = "linux")]
+        let autostart = autostart.app_name("Pebble");
+        builder = builder.plugin(autostart.build());
     }
 
     builder
@@ -682,6 +688,31 @@ pub fn run() {
             tracing::info!("[startup] tauri setup started");
             if let Err(e) = setup_tray(app) {
                 tracing::warn!("Failed to create system tray icon: {e}");
+            }
+            // Point the autostart entry at this binary when it still names the
+            // pre-rename /usr/bin/pebble or a program that is gone. Rewriting it
+            // otherwise would drop a desktop's "disabled" marker, or take it over
+            // from another install.
+            #[cfg(target_os = "linux")]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let stale = app
+                    .path()
+                    .home_dir()
+                    .ok()
+                    .and_then(|home| {
+                        std::fs::read_to_string(linux_migration::autostart_entry(&home)).ok()
+                    })
+                    .is_some_and(|entry| {
+                        linux_migration::autostart_entry_is_stale(&entry, std::path::Path::exists)
+                    });
+                if stale {
+                    if let Err(e) = app.autolaunch().enable() {
+                        tracing::warn!("Failed to refresh the autostart entry: {e}");
+                    }
+                }
+                // The launcher file is now "Pebble Mail.desktop"; off the startup path.
+                std::thread::spawn(linux_migration::migrate_mailto_default);
             }
 
             // macOS: the overlay title bar, hidden native title and traffic-light
