@@ -55,6 +55,20 @@ describe("sender identity upgrade notice", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps the exit timer while mounted and cancels it on unmount", () => {
+    vi.useFakeTimers();
+    const { unmount } = render(<SenderIdentityNotice defer={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    act(() => { vi.advanceTimersByTime(149); });
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Unmounting before the 150 ms exit timer fires must leave nothing behind,
+    // or it fires after the test environment is gone.
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(() => vi.runAllTimers()).not.toThrow();
+  });
+
   it("remains dismissed when opened again in the same profile", () => {
     vi.mocked(profileLocalStorage.getItem).mockReturnValue("seen");
     render(<SenderIdentityNotice defer={false} />);

@@ -66,9 +66,15 @@ export default function SenderIdentityNotice({ defer = true }: { defer?: boolean
   const [dismissed, setDismissed] = useState(() => profileLocalStorage.getItem(NOTICE_KEY) === "seen");
   const [open, setOpen] = useState(true);
   const dismissRef = useRef<HTMLButtonElement>(null);
+  const dismissTimer = useRef<number | null>(null);
   const senders = accounts.filter((account) => account.provider !== "outlook" && account.display_name.trim());
   const eligible = !dismissed && senders.length > 0;
   const settled = useStartupSettled(eligible && defer);
+
+  // A pending exit timer must not fire after unmount.
+  useEffect(() => () => {
+    if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current);
+  }, []);
 
   if (!eligible || (defer && !settled)) return null;
 
@@ -76,7 +82,11 @@ export default function SenderIdentityNotice({ defer = true }: { defer?: boolean
     profileLocalStorage.setItem(NOTICE_KEY, "seen");
     setOpen(false);
     // Let the exit animation play before unmounting.
-    window.setTimeout(() => setDismissed(true), 150);
+    if (dismissTimer.current !== null) window.clearTimeout(dismissTimer.current);
+    dismissTimer.current = window.setTimeout(() => {
+      dismissTimer.current = null;
+      setDismissed(true);
+    }, 150);
   }
 
   return <FolderModal
