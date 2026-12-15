@@ -33,6 +33,7 @@ import {
   ALL_ACCOUNTS_SELECT_VALUE,
   allAccountsFolderId,
   buildAllAccountsFolders,
+  folderLabel,
   sortFoldersForSidebar,
   unreadCountForFolder,
 } from "../lib/folderAggregation";
@@ -84,17 +85,6 @@ export default function SidebarClassic({ collapsed: sidebarCollapsed }: { collap
   const { data: folders = EMPTY_FOLDERS, isFetched: foldersFetched } = useFoldersForAccountsQuery(folderAccountIds);
   const { data: unreadCounts = {} } = useFolderUnreadCountsForAccounts(folderAccountIds);
   const { handleContextMenu: handleSidebarContextMenu, overlay: folderManagementOverlay, openManager } = useSidebarFolderManagement({ accounts, folders, accountId: activeAccountId });
-  const ROLE_LABELS: Record<string, string> = {
-    inbox: t("sidebar.inbox"),
-    sent: t("sidebar.sent"),
-    drafts: t("sidebar.drafts"),
-    trash: t("sidebar.trash"),
-    archive: t("sidebar.archive"),
-    spam: t("sidebar.spam"),
-  };
-  const folderLabel = (folder: FolderType) => folder.remote_id === "__local_outbox__"
-    ? t("sidebar.outbox", "Outbox") : (folder.role && ROLE_LABELS[folder.role]) || folder.name;
-
   const displayedFolders = useMemo(
     () => allAccountsMode ? buildAllAccountsFolders(folders) : folders,
     [allAccountsMode, folders],
@@ -224,7 +214,7 @@ export default function SidebarClassic({ collapsed: sidebarCollapsed }: { collap
     const folderItem = (folder: FolderType): RailMenuItem => ({
       id: folder.id,
       icon: folderIcon(folder.role),
-      label: folderLabel(folder),
+      label: folderLabel(folder, t),
       count: showUnread ? unreadCountForFolder(folder.id, folders, unreadCounts) : undefined,
       current: folder.id === activeFolderId && activeView === "inbox",
       onSelect: () => handleFolderClick(folder.id),
@@ -283,7 +273,7 @@ export default function SidebarClassic({ collapsed: sidebarCollapsed }: { collap
               <SidebarButton
                 key={folder.id}
                 icon={folderIcon(folder.role)}
-                label={folderLabel(folder)}
+                label={folderLabel(folder, t)}
                 badge={showUnread ? unreadCountForFolder(folder.id, folders, unreadCounts) : undefined}
                 isActive={folder.id === activeFolderId && activeView === "inbox"}
                 collapsed
@@ -374,7 +364,7 @@ export default function SidebarClassic({ collapsed: sidebarCollapsed }: { collap
                 <SidebarButton
                   key={folder.id}
                   icon={folderIcon(folder.role)}
-                  label={folderLabel(folder)}
+                  label={folderLabel(folder, t)}
                   badge={showUnread ? unreadCountForFolder(folder.id, folders, unreadCounts) : undefined}
                   isActive={folder.id === activeFolderId && activeView === "inbox"}
                   collapsed={false}

@@ -12,6 +12,8 @@
     "root": "账户根目录",
     "folder": "文件夹",
     "chooseFolder": "选择文件夹",
+    "filterFolders": "搜索文件夹",
+    "noMatches": "没有匹配的文件夹",
     "name": "名称",
     "cancel": "取消",
     "close": "关闭",

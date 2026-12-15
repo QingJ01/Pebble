@@ -29,3 +29,26 @@
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
+/* Move-to picker: search box over a live list (same row look as the command palette). */
+.folder-picker {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.folder-picker__option {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-lg);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-primary);
+  font-size: var(--font-base);
+  cursor: pointer;
+  user-select: none;
+  white-space: pre;
+}
+.folder-picker__option[aria-selected="true"] { background-color: var(--color-fill-hover); }
+.folder-picker__option[aria-disabled="true"] { color: var(--color-text-tertiary); cursor: default; }
+.folder-picker__empty { padding: var(--space-3); color: var(--color-text-secondary); font-size: var(--font-sm); }
