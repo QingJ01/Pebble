@@ -1,6 +1,7 @@
 import { useRef, useLayoutEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openMailtoUrl } from "@/app/useMailtoOpen";
+import type { PrivacyMode } from "@/lib/api";
 import { sanitizeHtml } from "@/lib/sanitizeHtml";
 import { darkenSimpleEmail, FORCE_DARK_MEDIA_SELECTOR } from "@/lib/emailDarkMode";
 import { useUIStore } from "@/stores/ui.store";
@@ -19,6 +20,8 @@ function useDocumentIsDark() {
 interface ShadowDomEmailProps {
   html: string;
   className?: string;
+  /** The privacy mode `html` was rendered in. */
+  privacyMode?: PrivacyMode;
 }
 
 function scrollToEmailFragment(root: ShadowRoot, fragment: string) {
@@ -40,11 +43,46 @@ function scrollToEmailFragment(root: ShadowRoot, fragment: string) {
 const PLAIN_TEXT_RE =
   /^\s*<pre class="pebble-plain-text-email">(?:[^<]|<a href="[^"]*" target="_blank" rel="noopener noreferrer">[^<]*<\/a>)*<\/pre>\s*$/;
 
-export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
+// The backend carries the source <body>'s class, style, dir and lang on a
+// `<div class="pebble-email-body">` around the whole mail.
+const BODY_WRAPPER_CLASS = "pebble-email-body";
+const BODY_WRAPPER_ATTRIBUTES = ["class", "style", "dir", "lang"];
+
+// Strict mode drops every <style> of the mail, so tables that collapse their
+// borders in a head rule would show gaps between cells there.
+const STRICT_MODE_TABLE_RULE = "table { border-collapse: collapse; }";
+
+/**
+ * Moves the backend's body wrapper onto the synthesized <body> and drops the
+ * div, so `body.foo` / `body[dir=rtl]` rules, the body's inline style and the
+ * full-height fallback below match as they would in a browser. Anything but a
+ * lone wrapper (next to the mail's <style>/<link>) is left alone.
+ */
+function unwrapBackendBodyWrapper(mailBody: HTMLElement) {
+  let wrapper: Element | null = null;
+  for (const node of Array.from(mailBody.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim()) continue;
+    if (node instanceof Element && (node.localName === "style" || node.localName === "link")) continue;
+    if (wrapper || !(node instanceof Element) || node.localName !== "div") return;
+    wrapper = node;
+  }
+  if (!wrapper?.classList.contains(BODY_WRAPPER_CLASS)) return;
+  if (Array.from(wrapper.attributes).some((attr) => !BODY_WRAPPER_ATTRIBUTES.includes(attr.name))) return;
+
+  wrapper.classList.remove(BODY_WRAPPER_CLASS);
+  for (const name of BODY_WRAPPER_ATTRIBUTES) {
+    const value = wrapper.getAttribute(name)?.trim();
+    if (value) mailBody.setAttribute(name, value);
+  }
+  wrapper.replaceWith(...Array.from(wrapper.childNodes));
+}
+
+export function ShadowDomEmail({ html, className, privacyMode }: ShadowDomEmailProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const isDark = useDocumentIsDark();
   const htmlMailDarkMode = useUIStore((s) => s.htmlMailDarkMode);
   const darkMode = isDark ? htmlMailDarkMode : "off";
+  const isStrict = privacyMode === "Strict";
 
   // The shadow body must be ready before paint; otherwise the reader can flash
   // from the fallback text into the sanitized HTML a frame later.
@@ -118,6 +156,8 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
           color: var(--color-text-primary);
           background: transparent;
         }
+        /* Zero specificity: replaces the UA's 8px body margin, loses to the mail's own. */
+        :where(.pebble-email-content > body) { margin: 0; }
         .pebble-plain-text-email {
           margin: 0;
           font: inherit;
@@ -142,22 +182,22 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
         pre:hover::-webkit-scrollbar-thumb {
           background-color: var(--color-scrollbar-thumb-hover);
         }
-        table { border-collapse: collapse; }
-        .pebble-email-content > table[height="100%"],
-        .pebble-email-content > div[height="100%"],
-        .pebble-email-content > center[height="100%"],
-        .pebble-email-content > table[style*="height:100%" i],
-        .pebble-email-content > table[style*="height: 100%" i],
-        .pebble-email-content > table[style*="height:100vh" i],
-        .pebble-email-content > table[style*="height: 100vh" i],
-        .pebble-email-content > div[style*="height:100%" i],
-        .pebble-email-content > div[style*="height: 100%" i],
-        .pebble-email-content > div[style*="height:100vh" i],
-        .pebble-email-content > div[style*="height: 100vh" i],
-        .pebble-email-content > center[style*="height:100%" i],
-        .pebble-email-content > center[style*="height: 100%" i],
-        .pebble-email-content > center[style*="height:100vh" i],
-        .pebble-email-content > center[style*="height: 100vh" i] {
+        ${isStrict ? STRICT_MODE_TABLE_RULE : ""}
+        .pebble-email-content > body > table[height="100%"],
+        .pebble-email-content > body > div[height="100%"],
+        .pebble-email-content > body > center[height="100%"],
+        .pebble-email-content > body > table[style*="height:100%" i],
+        .pebble-email-content > body > table[style*="height: 100%" i],
+        .pebble-email-content > body > table[style*="height:100vh" i],
+        .pebble-email-content > body > table[style*="height: 100vh" i],
+        .pebble-email-content > body > div[style*="height:100%" i],
+        .pebble-email-content > body > div[style*="height: 100%" i],
+        .pebble-email-content > body > div[style*="height:100vh" i],
+        .pebble-email-content > body > div[style*="height: 100vh" i],
+        .pebble-email-content > body > center[style*="height:100%" i],
+        .pebble-email-content > body > center[style*="height: 100%" i],
+        .pebble-email-content > body > center[style*="height:100vh" i],
+        .pebble-email-content > body > center[style*="height: 100vh" i] {
           height: auto !important;
           min-height: 0 !important;
         }
@@ -178,11 +218,19 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
           box-sizing: border-box;
         }
       </style>
-      <div class="pebble-email-content"${isPlainText ? " data-plain-text" : darkMode !== "off" ? ` data-dark-mode="${darkMode}"` : ""}>${safeHtml}</div>
+      <div class="pebble-email-content"${isPlainText ? " data-plain-text" : darkMode !== "off" ? ` data-dark-mode="${darkMode}"` : ""}></div>
     `;
-    if (!isPlainText && darkMode === "auto") {
-      const content = shadow.querySelector<HTMLElement>(".pebble-email-content");
-      if (content && !darkenSimpleEmail(content)) content.removeAttribute("data-dark-mode");
+    const content = shadow.querySelector<HTMLElement>(".pebble-email-content")!;
+    // The mail goes in a real <body> inside Pebble's card, so its own
+    // `body { … }` rules (fonts, sizes, padding) apply as in a browser without
+    // reaching the card. The parser drops a <body> tag in a fragment, hence
+    // createElement.
+    const mailBody = document.createElement("body");
+    mailBody.innerHTML = safeHtml;
+    unwrapBackendBodyWrapper(mailBody);
+    content.append(mailBody);
+    if (!isPlainText && darkMode === "auto" && !darkenSimpleEmail(content)) {
+      content.removeAttribute("data-dark-mode");
     }
 
     const handleClick = (event: Event) => {
@@ -218,7 +266,7 @@ export function ShadowDomEmail({ html, className }: ShadowDomEmailProps) {
     return () => {
       shadow.removeEventListener("click", handleClick);
     };
-  }, [html, darkMode]);
+  }, [html, darkMode, isStrict]);
 
   return <div ref={hostRef} className={className} />;
 }

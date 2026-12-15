@@ -16,6 +16,12 @@ describe("sanitizeHtml", () => {
     expect(sanitized).toContain("text-align:");
   });
 
+  it("keeps in-flow positions and drops ones that can lift content out", () => {
+    expect(sanitizeHtml('<table><tr><td style="position: relative">a</td></tr></table>')).toContain("position: relative");
+    expect(sanitizeHtml('<div style="position: absolute">a</div>')).not.toContain("position");
+    expect(sanitizeHtml('<div style="position: fixed">a</div>')).not.toContain("position");
+  });
+
   it("removes unsafe inline style content", () => {
     const sanitized = sanitizeHtml(
       '<p style="background-image: url(javascript:alert(1)); color: blue">Hello</p>',
