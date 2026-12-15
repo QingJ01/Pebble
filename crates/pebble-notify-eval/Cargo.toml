@@ -1,6 +1,6 @@
 [package]
 name = "pebble-notify-eval"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 publish = false
 description = "Evaluates Pebble's smart notifications: the shipped rules, and a model you supply"

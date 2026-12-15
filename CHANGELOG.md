@@ -6,29 +6,53 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 
-- Added a portable Windows build, `Pebble_<version>_x64-portable.zip`: unzip and run `Pebble.exe`, no installer needed (#146).
+- Added the Pebble assistant: a new Assistant view in the sidebar where Pebble posts on its own about mail waiting for your reply, follow-ups that are overdue, deadlines found in mail and a daily briefing. Answer with quick replies such as Reply, Remind me tomorrow or Stop following (#107, #122, #125).
+- Follow a thread with the bell in the reader, or turn on "remind me if there's no reply in N days" in compose: Pebble tells you when they reply, or reminds you when they don't (#122).
+- Deadlines in Chinese and English mail are noted in the assistant when the mail arrives, with one reminder before they're due unless you've already replied. Upcoming deadlines show in the side column and the daily briefing (#125).
+- Chat with the assistant about your mail once a model is set up in Settings → AI assistant. Any OpenAI-compatible endpoint works, including Ollama and LM Studio. It can search mail, read threads and propose drafts that you review in the composer, but it can't send, delete, move or forward mail. "Ask Pebble about this" in the reader toolbar asks about the open message. The conversation is stored encrypted (#124, #128).
+- Added smart notifications under Settings → Notifications, a new tab that now also holds the desktop-notification switch. Choose All new mail, Smart (people you write to, replies to your mail, followed threads and VIPs notify; newsletters and unknown senders go to the digest) or Important only, for all accounts or per account. Quiet hours, VIPs and muted senders (also set from the bell next to the sender in the reader) are there too, with a log that says why each message did or didn't notify. If you already have accounts, Pebble stays on All new mail; a fresh install starts on Smart (#121).
+- Optional AI help with notifications, turned on per account: for mail the rules leave to your notification mode, the model decides whether it interrupts you or waits for the digest, and it can never silence mail. The settings show exactly what is sent and to which endpoint, and corrections you make in the digest or the log are used as examples. Once a model is set up, the assistant's mail cards show a one-line AI summary in the app's language (on by default; turn off AI summary of each mail in Settings → Notifications), and the daily briefing can start with a short AI summary (off by default) (#125, #128, #145).
+- Added a local MCP server. With Settings → Connections → "Let MCP clients use Pebble" turned on (it's off by default), AI apps on this computer such as Claude Desktop and Cursor can search and read your mail through Pebble. Each app has to be approved in Pebble and gets only the accounts and the level you choose: search, snippets, full text, or full text with draft proposals and follow-ups. Access can be revoked at any time and requests are kept in an audit log. MCP clients can't send, forward, move or delete mail, or open attachments (#127, #128).
+- For now, Gmail accounts are left out of chat, "Ask Pebble about this", AI help with notifications, AI summaries and MCP. Follow-ups, reminders and the deadlines Pebble finds itself work for Gmail too (#107).
+- Nested folders show as a collapsible tree in the expanded grouped sidebar. Each shows its own name, with the full path as its tooltip. Sub-folders start expanded, Pebble remembers the ones you collapse, and a collapsed parent shows the unread total of its sub-folders. Gmail's All Mail, Important and Starred are grouped under Gmail (#119).
+- The Delete key moves the selected message to Trash, with Undo, and can be rebound like other shortcuts. Optional Vim keys, off by default under Settings → Shortcuts: dd, gg / G, Ctrl+D / Ctrl+U, h / l, x to pick the row the keyboard cursor is on, u to undo, ? for shortcuts, and gi / gs / gd / ga / gt for Inbox, Sent, Drafts, Archive and Trash (#118, #147).
+- Added a portable Windows build, `Pebble_<version>_x64-portable.zip`: unzip and run `Pebble.exe`, no installer needed. Mail and settings stay in the same folder the installed version uses, unless you create a `pebble-profile` folder next to `Pebble.exe` (#146).
 - The reading pane toolbar can be customized: right-click it, use Customize toolbar… in its More menu, or go to Settings → Appearance to hide Reply all, Forward, Star, Archive, Move or Add to kanban. Hidden buttons stay in the More menu (#144).
 - Ctrl+A (⌘A on macOS) in the mail list selects every loaded message (#143).
 - Move to folder has a search box instead of a drop-down: type any part of a folder's path or of the name the sidebar shows (such as Spam), pick with ↑/↓ and press Enter to move. Accents are ignored (#135).
 
 ### Changed
 
+- "Trust sender" now also lets that sender's tracking pixels and tracker-domain images load, so it differs from "Trust images", which still only loads images. Trackers in CSS and external stylesheets stay blocked for both. Mail without a sender address can't be trusted (#131, #132).
+- Mail rules now run before Pebble decides whether to notify, so mail that a rule marks read or moves away no longer notifies (#121).
 - Linux packages are now named `pebble-mail`, because Fedora's Let's Encrypt ACME test server is also called `pebble` and `dnf upgrade` could replace Pebble with it. The command is now `pebble-mail`, and the downloads are `pebble-mail_<version>_amd64.AppImage`, `pebble-mail_<version>_amd64.deb` and `pebble-mail-<version>-1.x86_64.rpm`. The deb replaces the old `pebble` package by itself. On Fedora, install the new rpm, then remove `pebble` only if `rpm -qi pebble` shows the old Pebble mail client (version 0.x); see the README. Mail, settings and launch at login carry over, and so does Pebble as the default mail app once the old package is gone. If Pebble was pinned to your dock or taskbar, pin it again (#116).
 
 ### Fixed
 
-- Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP; HTTPS is still required for public addresses (#141).
+- A dropped IMAP connection could make Pebble treat a folder as empty on the server and remove all of its messages. That no longer happens, and mail lost this way in the last 30 days comes back: after upgrading, each folder is checked once against the server and the messages it still has are restored (#134, #136).
+- New IMAP accounts sync Sent, Drafts, Archive and Trash from the start instead of only Inbox. Spam and other folders stay opt-in, and existing accounts are unchanged (#117).
+- The Linux AppImage starts again on systems with glibc older than 2.43. Linux packages are now built on Ubuntu 24.04 and need glibc 2.39 or newer (#149, #150).
+- On Linux, Latin text and curly quotes are no longer drawn by a CJK font with full-width quotes (#139).
+- On macOS, the Dock icon is the same size as other apps' instead of about a quarter larger (#145).
+- On macOS, the From field in compose matches the other rows instead of drawing as a raised pop-up button (#145).
+- Translation and Assistant model endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `172.16–31.x`, `.local` names) can use plain HTTP, and requests to them skip the global proxy, which can't reach a local server. HTTPS is still required for public addresses (#141).
 - With several messages selected, the "N selected" label no longer runs under the action icons in a narrow mail list (#142).
 - IMAP accounts keep retrying when the first connection fails, for example when Pebble starts with Windows before the network or a proxy is ready. Before, such an account only synced once the window was opened, so mail that arrived meanwhile showed up without a notification (#152).
 - On IMAP servers that accept IDLE but don't report new mail over it, new mail is found within about two minutes and notified, instead of waiting for the 15-minute full sync or for the window to be opened (#152).
-- With Vim keys on, picking messages with x in the mail list marks the row the keyboard is on, and x checks that row instead of toggling the open message (#147).
 - HTML mail renders closer to how a browser shows it: the mail's own `body` styles, right-to-left text and language apply, styles meant only for Outlook desktop are ignored, and tables keep the cell spacing the sender set (#140).
 
 ### Security
 
 - Updated the SMTP library lettre to 0.11.26, which fixes injecting SMTP commands or mail headers through line breaks, and slow handling of very long line endings (RUSTSEC-2026-0666, -0668, -0669).
+
+### Upgrade notes
+
+- Upgrading from 0.2.1 applies five database migrations (v24 to v28) for notifications, the assistant and MCP. Before migrating, Pebble saves a backup next to the database, `pebble.db.v23-<timestamp>.bak` (`.v22-` when upgrading from 0.2.0). Pebble 0.2.1 can't open the upgraded database. To go back to it, quit Pebble, delete `pebble.db-wal` and `pebble.db-shm` if they exist, and rename the backup to `pebble.db`; anything changed since the upgrade is lost.
+- If you already have accounts, Pebble keeps notifying for all new mail. The daily briefing and reminders about mail waiting for your reply are on by default; turn them off under Settings → Notifications → Pebble keeps an eye out. The AI features need a model to be set up first, and MCP stays off until you turn it on.
 
 ## [0.2.1] - 2026-11-27
 
@@ -463,7 +487,8 @@ This release includes:
 - Windows installers are not code-signed yet, so Windows SmartScreen may show a warning.
 - Outlook support is still experimental and depends on Microsoft Graph permissions configured by the user.
 
-[Unreleased]: https://github.com/QingJ01/Pebble/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/QingJ01/Pebble/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/QingJ01/Pebble/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/QingJ01/Pebble/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/QingJ01/Pebble/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/QingJ01/Pebble/compare/v0.1.5...v0.1.6
