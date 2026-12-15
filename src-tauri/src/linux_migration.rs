@@ -668,6 +668,8 @@ mod tests {
         let scratch = Scratch::new("desktop-list");
         scratch.install("data-dir", NEW_DESKTOP);
         scratch.write_config("gnome-mimeapps.list", GNOME_LIST);
+        // Only the unix permission checks below use the path.
+        #[cfg(unix)]
         let list = scratch.root.join("config/gnome-mimeapps.list");
         #[cfg(unix)]
         {
