@@ -44,7 +44,7 @@ function setup(events: AgentEvent[], { cardSummary, configured }: { cardSummary:
       case "list_digest":
         return Promise.resolve([]);
       case "get_agent_model":
-        return Promise.resolve({ configured, endpoint: "http://127.0.0.1:11434", model: "m", hasApiKey: false, local: true });
+        return Promise.resolve({ configured, endpoint: "http://127.0.0.1:11434", model: "m", hasApiKey: false, local: true, connectionId: "c1", connectionName: "Ollama", chatgpt: false, background: configured });
       case "get_notify_settings":
         return Promise.resolve({ defaults: { cardSummary }, accounts: {} });
       case "summarize_agent_card": return Promise.resolve("Alice 想在周五前拿到 Q3 报告。");

@@ -15,11 +15,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
 use crate::agent::llm::{ChatMessage, OpenAiCompatible};
-use crate::commands::agent_model::{chat_completions_url, load_config};
-use crate::commands::network::get_global_proxy_raw;
 use crate::events;
 use crate::state::AppState;
-use pebble_translate::TranslateService;
 
 const TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_CHARS: usize = 400;
@@ -109,23 +106,11 @@ pub fn summary_messages(input: String, language: &str) -> Vec<ChatMessage> {
     ]
 }
 
-/// A client for the model set up in Settings → AI assistant, through the
-/// global proxy. `None` when no model is configured.
+/// A client for the assistant's model, for automatic work. `None` when no
+/// model is set up or it is the ChatGPT plan, which only answers what the
+/// user asks (#155).
 pub(crate) fn configured_model(state: &AppState) -> Option<OpenAiCompatible> {
-    let config = match load_config(state) {
-        Ok(Some(config)) if !config.endpoint.is_empty() && !config.model.is_empty() => config,
-        _ => return None,
-    };
-    let url = chat_completions_url(&config.endpoint).ok()?;
-    let client = get_global_proxy_raw(&state.crypto, &state.store)
-        .and_then(|proxy| TranslateService::http_client_with_proxy(proxy.as_ref()))
-        .ok()?;
-    Some(OpenAiCompatible {
-        client,
-        url,
-        model: config.model,
-        api_key: config.api_key,
-    })
+    crate::commands::model_connections::background_model(state)
 }
 
 pub async fn summarize(app: AppHandle, briefing_id: String) {
@@ -169,6 +154,7 @@ pub async fn summarize(app: AppHandle, briefing_id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::agent_model::chat_completions_url;
     use pebble_core::{Account, ProviderType};
     use serde_json::json;
 

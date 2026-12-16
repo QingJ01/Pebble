@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::agent::capabilities::{Capabilities, DraftProposal, FollowUpStarted, MailRef};
 use crate::agent::chat::{run_chat, system_prompt, ChatError, Progress};
-use crate::agent::llm::{ChatMessage, OpenAiCompatible};
-use crate::commands::agent_model::{chat_completions_url, load_config};
+use crate::agent::llm::{ChatMessage, Llm, OpenAiCompatible};
+use crate::commands::agent_model::chat_completions_url;
+use crate::commands::model_connections::{assistant_target, ModelTarget, Purpose};
 use crate::commands::network::get_global_proxy_raw;
 use crate::events;
 use crate::state::AppState;
@@ -183,12 +184,12 @@ pub async fn agent_chat_send(
     if question.is_empty() {
         return Err(PebbleError::Validation("Type a question".into()));
     }
-    let config = load_config(&state)?
-        .filter(|config| !config.endpoint.is_empty() && !config.model.is_empty())
-        .ok_or_else(|| {
-            PebbleError::Validation("Set up an AI model in Settings → AI assistant first".into())
-        })?;
-    let url = chat_completions_url(&config.endpoint)?;
+    let target = assistant_target(&state, Purpose::Chat)?.ok_or_else(|| {
+        PebbleError::Validation("Set up an AI model in Settings → AI & Translation first".into())
+    })?;
+    if let ModelTarget::Api { endpoint, .. } = &target {
+        chat_completions_url(endpoint)?;
+    }
     let scope = chat_scope(state.store.list_accounts()?, account_ids.as_deref())?;
 
     // Context: the conversation so far (before this question).
@@ -230,13 +231,25 @@ pub async fn agent_chat_send(
 
     // Everything that can fail happens before the run exists, so a failed
     // send never leaves a run without an answer.
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-    let client = TranslateService::http_client_with_proxy(proxy.as_ref())?;
-    let llm = OpenAiCompatible {
-        client,
-        url,
-        model: config.model,
-        api_key: config.api_key,
+    let llm: Box<dyn Llm> = match target {
+        ModelTarget::Api {
+            endpoint,
+            api_key,
+            model,
+        } => {
+            let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
+            Box::new(OpenAiCompatible {
+                client: TranslateService::http_client_with_proxy(proxy.as_ref())?,
+                url: chat_completions_url(&endpoint)?,
+                model,
+                api_key,
+            })
+        }
+        // The user's ChatGPT plan (#155): only for what they ask here.
+        ModelTarget::ChatGpt { model } => Box::new(
+            crate::chatgpt::responses::ChatGptLlm::for_app(&app, &state, model)
+                .map_err(PebbleError::from)?,
+        ),
     };
 
     let run_id = new_id();
@@ -290,7 +303,13 @@ pub async fn agent_chat_send(
             );
         };
         let result = run_chat(
-            &llm, &mut caps, system, history, question, &progress, &cancel,
+            llm.as_ref(),
+            &mut caps,
+            system,
+            history,
+            question,
+            &progress,
+            &cancel,
         )
         .await;
         let (status, payload) = match result {

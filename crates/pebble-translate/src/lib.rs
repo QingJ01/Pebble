@@ -87,10 +87,17 @@ impl TranslateService {
                 .await
             }
             TranslateProviderConfig::LLM {
+                connection_id: Some(_),
+                ..
+            } => Err(PebbleError::Translate(
+                "The translation model's connection wasn't resolved".into(),
+            )),
+            TranslateProviderConfig::LLM {
                 endpoint,
                 api_key,
                 model,
                 mode,
+                connection_id: None,
             } => llm::translate(&client, endpoint, api_key, model, mode, text, from, to).await,
         }
     }

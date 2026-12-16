@@ -18,6 +18,19 @@ const REDIRECT_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
 pub struct OAuthRedirect {
     pub code: String,
     pub state: String,
+    /// Every query parameter of the callback, in order (some providers
+    /// return more than `code` and `state`, e.g. an issued `client_id`).
+    pub params: Vec<(String, String)>,
+}
+
+impl OAuthRedirect {
+    /// The first value of a callback query parameter.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// A bound TCP listener ready to accept the OAuth redirect.
@@ -69,13 +82,24 @@ impl BoundRedirectListener {
     /// process or web page probing the port cannot end the flow or receive
     /// the success page.
     pub async fn wait(self, expected_state: &str) -> Result<OAuthRedirect, OAuthError> {
-        self.wait_with_timeout(expected_state, REDIRECT_TIMEOUT)
+        self.wait_with_timeout(expected_state, CALLBACK_PATH, REDIRECT_TIMEOUT)
+            .await
+    }
+
+    /// [`Self::wait`] for a callback on another path (e.g. `/auth/callback`).
+    pub async fn wait_on_path(
+        self,
+        expected_state: &str,
+        path: &str,
+    ) -> Result<OAuthRedirect, OAuthError> {
+        self.wait_with_timeout(expected_state, path, REDIRECT_TIMEOUT)
             .await
     }
 
     async fn wait_with_timeout(
         self,
         expected_state: &str,
+        path: &str,
         overall: Duration,
     ) -> Result<OAuthRedirect, OAuthError> {
         let deadline = tokio::time::Instant::now() + overall;
@@ -97,7 +121,7 @@ impl BoundRedirectListener {
 
             let outcome = tokio::time::timeout_at(
                 deadline.min(tokio::time::Instant::now() + REQUEST_READ_TIMEOUT),
-                handle_connection(&mut stream, self.port, expected_state),
+                handle_connection(&mut stream, self.port, path, expected_state),
             )
             .await;
             match outcome {
@@ -113,6 +137,7 @@ impl BoundRedirectListener {
 async fn handle_connection(
     stream: &mut tokio::net::TcpStream,
     port: u16,
+    path: &str,
     expected_state: &str,
 ) -> Result<ConnectionOutcome, OAuthError> {
     let mut buf = Vec::with_capacity(1024);
@@ -141,7 +166,7 @@ async fn handle_connection(
         write_response(stream, "400 Bad Request", "").await?;
         return Ok(ConnectionOutcome::Ignored);
     };
-    if url.path() != CALLBACK_PATH {
+    if url.path() != path {
         write_response(stream, "404 Not Found", "").await?;
         return Ok(ConnectionOutcome::Ignored);
     }
@@ -173,6 +198,7 @@ async fn handle_connection(
     Ok(ConnectionOutcome::Done(Ok(OAuthRedirect {
         code,
         state: expected_state.to_string(),
+        params: url.query_pairs().into_owned().collect(),
     })))
 }
 
@@ -240,6 +266,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirect_on_a_custom_path_keeps_every_parameter() {
+        let bound = bind_redirect_listener(0).await.unwrap();
+        let port = bound.port;
+        let handle = tokio::spawn(async move { bound.wait_on_path("xyz", "/auth/callback").await });
+
+        let wrong_path = send(port, "GET /callback?code=c&state=xyz HTTP/1.1\r\n\r\n").await;
+        assert!(wrong_path.starts_with("HTTP/1.1 404"));
+
+        let response = send(
+            port,
+            "GET /auth/callback?code=c1&scope=openid+email&state=xyz&client_id=oaiapp_1 HTTP/1.1\r\n\r\n",
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        let redirect = handle.await.unwrap().unwrap();
+        assert_eq!(redirect.code, "c1");
+        assert_eq!(redirect.param("client_id"), Some("oaiapp_1"));
+        assert_eq!(redirect.param("scope"), Some("openid email"));
+        assert_eq!(redirect.param("missing"), None);
+    }
+
+    #[tokio::test]
     async fn redirect_returns_error_when_provider_denies_access() {
         let bound = bind_redirect_listener(0).await.unwrap();
         let port = bound.port;
@@ -297,7 +345,7 @@ mod tests {
     async fn redirect_times_out_overall() {
         let bound = bind_redirect_listener(0).await.unwrap();
         let result = bound
-            .wait_with_timeout("xyz", Duration::from_millis(50))
+            .wait_with_timeout("xyz", CALLBACK_PATH, Duration::from_millis(50))
             .await;
         assert!(result.is_err());
     }

@@ -1,12 +1,14 @@
+use crate::commands::agent_model::AssistantSelection;
 use crate::commands::encrypted_store::ACTIVE_TRANSLATE_CONFIG_ID;
 use crate::commands::encrypted_store::{
-    encrypt_account_auth_data, load_account_auth_data, load_secure_user_data,
-    store_secure_user_data,
+    encrypt_account_auth_data, encrypt_secure_user_data, load_account_auth_data,
+    load_secure_user_data, store_secure_user_data,
 };
 use crate::commands::kanban::{
     encrypt_kanban_context_notes_for_state, load_kanban_context_notes_for_state,
     KANBAN_CONTEXT_NOTES_KEY,
 };
+use crate::commands::model_connections::ModelConnection;
 use crate::commands::translate::{
     decrypt_config as decrypt_translate_config, encrypt_config, validate_restored_translate_config,
 };
@@ -32,17 +34,26 @@ struct AccountAuthBackup {
     auth_data: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 struct BackupSecrets {
     #[serde(default)]
     account_auth: Vec<AccountAuthBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     translate_config: Option<String>,
+    /// API model connections (#156). The ChatGPT sign-in never leaves this
+    /// device: OpenAI's terms keep its tokens local.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_connections: Vec<ModelConnection>,
+    /// The assistant's model on one of those connections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant_model: Option<AssistantSelection>,
 }
 
 impl BackupSecrets {
     fn is_empty(&self) -> bool {
-        self.account_auth.is_empty() && self.translate_config.is_none()
+        self.account_auth.is_empty()
+            && self.translate_config.is_none()
+            && self.model_connections.is_empty()
     }
 }
 
@@ -127,9 +138,14 @@ fn collect_backup_secrets(state: &AppState) -> std::result::Result<BackupSecrets
         .map(|tc| decrypt_translate_config(state, &tc.config))
         .transpose()?;
 
+    let (model_connections, assistant_model) =
+        crate::commands::model_connections::backup_parts(state)?;
+
     Ok(BackupSecrets {
         account_auth,
         translate_config,
+        model_connections,
+        assistant_model,
     })
 }
 
@@ -207,6 +223,45 @@ fn prepare_restored_private_data(
             provider: account.provider,
             encrypted,
         });
+    }
+
+    // Model connections and the assistant's choice (#156), merged into this
+    // device's connections (its ChatGPT sign-in stays as it is).
+    if !secrets.model_connections.is_empty() {
+        let restored_ids: Vec<String> = secrets
+            .model_connections
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let merged = crate::commands::model_connections::merged_for_restore(
+            state,
+            secrets.model_connections,
+        )?;
+        let bytes = serde_json::to_vec(&merged)
+            .map_err(|e| PebbleError::Internal(format!("Failed to serialize connections: {e}")))?;
+        private_data.secure_user_data.push(RestoredSecureUserData {
+            key: crate::commands::model_connections::CONNECTIONS_KEY.to_string(),
+            encrypted: Some(encrypt_secure_user_data(
+                &state.crypto,
+                crate::commands::model_connections::CONNECTIONS_KEY,
+                &bytes,
+            )?),
+        });
+        if let Some(selection) = secrets
+            .assistant_model
+            .filter(|s| restored_ids.contains(&s.connection_id))
+        {
+            let bytes = serde_json::to_vec(&selection)
+                .map_err(|e| PebbleError::Internal(format!("Failed to serialize: {e}")))?;
+            private_data.secure_user_data.push(RestoredSecureUserData {
+                key: "agent_model".to_string(),
+                encrypted: Some(encrypt_secure_user_data(
+                    &state.crypto,
+                    "agent_model",
+                    &bytes,
+                )?),
+            });
+        }
     }
 
     // The translate config is restored only from the passphrase-encrypted
@@ -631,6 +686,7 @@ pub async fn run_auto_backup_worker(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::model_connections::ConnectionKind;
 
     #[test]
     fn auto_backup_interval_accepts_only_supported_values() {
@@ -657,6 +713,18 @@ mod tests {
                 }),
             }],
             translate_config: Some(r#"{"type":"deepl","api_key":"deepl-secret"}"#.to_string()),
+            model_connections: vec![ModelConnection {
+                id: "c1".into(),
+                name: "api.openai.com".into(),
+                kind: ConnectionKind::OpenaiCompatible {
+                    endpoint: "https://api.openai.com".into(),
+                    api_key: "sk-connection-secret".into(),
+                },
+            }],
+            assistant_model: Some(AssistantSelection {
+                connection_id: "c1".into(),
+                model: "gpt-4o-mini".into(),
+            }),
         };
 
         let passphrase = BackupPassphrase::entered("backup passphrase long".to_string());
@@ -666,6 +734,7 @@ mod tests {
         assert!(!serialized.contains("imap-secret"));
         assert!(!serialized.contains("smtp-secret"));
         assert!(!serialized.contains("deepl-secret"));
+        assert!(!serialized.contains("sk-connection-secret"));
 
         let decrypted = decrypt_backup_secrets(&encrypted, "backup passphrase long").unwrap();
         assert_eq!(decrypted, secrets);
@@ -687,6 +756,7 @@ mod tests {
                 },
             ],
             translate_config: Some(r#"{"api_key":"key"}"#.to_string()),
+            ..Default::default()
         };
 
         let summary = secret_summary(&secrets);
@@ -711,6 +781,7 @@ mod tests {
         let secrets = BackupSecrets {
             account_auth: vec![],
             translate_config: Some(r#"{"type":"deeplx","endpoint":"http://localhost:1"}"#.into()),
+            ..Default::default()
         };
         let stored =
             encrypt_backup_secrets(&secrets, &BackupPassphrase::stored("short".into())).unwrap();

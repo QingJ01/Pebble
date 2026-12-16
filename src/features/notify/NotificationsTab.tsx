@@ -215,10 +215,14 @@ function ModelAssistSection({ defaults, own }: { defaults: NotifyPrefs; own: Rec
         "For mail the rules can't place, the AI model decides whether it's worth a notification and says why. It can only choose between notifying and the digest, never hide mail. If the model is slow or unavailable, the rules decide.",
       )}
     >
-      {!model?.configured ? (
+      {!model?.background ? (
         <div className="notify-ai__setup">
-          <span>{t("notify.aiNeedsModel", "Set up an AI model first.")}</span>
-          <Button size="sm" onClick={() => setSettingsTab("assistant")}>{t("agent.setupAction", "Set up a model")}</Button>
+          <span>
+            {model?.chatgpt
+              ? t("notify.aiChatgptNotAutomatic", "Your ChatGPT plan is only used for what you ask, never for new mail. Choose another connection for the assistant to use AI help here.")
+              : t("notify.aiNeedsModel", "Set up an AI model first.")}
+          </span>
+          <Button size="sm" onClick={() => setSettingsTab("ai")}>{t("agent.setupAction", "Set up a model")}</Button>
         </div>
       ) : (
         <>
@@ -394,38 +398,42 @@ function ProactiveSection({ prefs, onChange }: { prefs: NotifyPrefs; onChange: (
       </div>
       <div className="notify-proactive-sub">
         <Checkbox
-          checked={!!prefs.briefingSummary && !!model?.configured}
-          disabled={!prefs.briefingEnabled || !model?.configured}
+          checked={!!prefs.briefingSummary && !!model?.background}
+          disabled={!prefs.briefingEnabled || !model?.background}
           onChange={() => onChange((latest) => ({ briefingSummary: !latest.briefingSummary }))}
           label={t("notify.briefingSummary", "Start the briefing with a short AI summary")}
         />
         <p className="notify-proactive-note">
-          {model?.configured
+          {model?.background
             ? t(
                 "notify.briefingSummaryNote",
                 "Sends the senders and subjects in the briefing (codes masked, Gmail left out) to {{endpoint}} once a day.",
                 { endpoint: model.endpoint },
               )
-            : t("notify.briefingSummaryNeedsModel", "Needs an AI model (Settings → AI assistant).")}
+            : model?.chatgpt
+              ? t("notify.chatgptNotAutomatic", "Your ChatGPT plan is only used for what you ask. Automatic summaries need another connection for the assistant (Settings → AI & Translation).")
+              : t("notify.needsModel", "Needs an AI model (Settings → AI & Translation).")}
         </p>
       </div>
       <div className="notify-proactive-row">
         <Checkbox
-          checked={!!prefs.cardSummary && !!model?.configured}
-          disabled={!model?.configured}
+          checked={!!prefs.cardSummary && !!model?.background}
+          disabled={!model?.background}
           onChange={() => onChange((latest) => ({ cardSummary: !latest.cardSummary }))}
           label={t("notify.cardSummary", "AI summary of each mail")}
         />
       </div>
       <div className="notify-proactive-sub">
         <p className="notify-proactive-note">
-          {model?.configured
+          {model?.background
             ? t(
                 "notify.cardSummaryNote",
                 "Shows one line on what the mail is about instead of its first lines. Sends the sender, subject and start of the mail to {{endpoint}} (codes masked, Gmail left out).",
                 { endpoint: model.endpoint },
               )
-            : t("notify.briefingSummaryNeedsModel", "Needs an AI model (Settings → AI assistant).")}
+            : model?.chatgpt
+              ? t("notify.chatgptNotAutomatic", "Your ChatGPT plan is only used for what you ask. Automatic summaries need another connection for the assistant (Settings → AI & Translation).")
+              : t("notify.needsModel", "Needs an AI model (Settings → AI & Translation).")}
         </p>
       </div>
       <div className="notify-proactive-row">

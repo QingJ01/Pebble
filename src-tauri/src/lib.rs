@@ -2,6 +2,7 @@ mod account_colors;
 mod agent;
 mod briefing_summary;
 mod card_summary;
+mod chatgpt;
 mod commands;
 mod deadlines;
 mod events;
@@ -403,6 +404,11 @@ fn finish_setup(
 
     // Start snooze watcher on the Tauri async runtime
     let state: tauri::State<AppState> = app.state();
+    // The assistant's and translation's own services of earlier versions
+    // become shared model connections (#156).
+    if let Err(error) = commands::model_connections::migrate(&state) {
+        tracing::warn!("Model connection migration failed: {error}");
+    }
     let store_clone = state.store.clone();
     let app_handle = app.clone();
     tauri::async_runtime::spawn(snooze_watcher::run_snooze_watcher(
@@ -916,8 +922,16 @@ pub fn run() {
             commands::agent_model::get_agent_model,
             commands::agent_model::set_agent_model,
             commands::agent_model::clear_agent_model,
-            commands::agent_model::import_agent_model_from_translate,
             commands::agent_model::test_agent_model,
+            commands::model_connections::get_model_connections,
+            commands::model_connections::save_model_connection,
+            commands::model_connections::remove_model_connection,
+            commands::model_connections::list_connection_models,
+            commands::model_connections::test_model_connection,
+            commands::chatgpt::chatgpt_sign_in,
+            commands::chatgpt::chatgpt_cancel_sign_in,
+            commands::chatgpt::chatgpt_sign_out,
+            commands::chatgpt::chatgpt_ack_welcome,
             commands::agent_feed::create_thread_watch,
             commands::agent_feed::list_thread_watches,
             commands::agent_feed::get_thread_watch_for,

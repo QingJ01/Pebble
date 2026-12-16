@@ -10,6 +10,9 @@ import { extractErrorMessage } from "../../lib/extractErrorMessage";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import { SettingsNotice, SettingsSection } from "./SettingsLayout";
+import { useModelConnections } from "@/features/ai/api";
+import { ConnectionSelect, ModelInput, pickableConnections } from "@/features/ai/ModelFields";
+import ChatGptPlanNote from "@/features/ai/ChatGptPlanNote";
 
 type ProviderType = "deeplx" | "deepl" | "generic_api" | "llm";
 
@@ -40,11 +43,13 @@ export default function TranslateTab() {
   const [genericTextParam, setGenericTextParam] = useState("text");
   const [genericResultPath, setGenericResultPath] = useState("data");
 
-  // LLM fields
-  const [llmEndpoint, setLlmEndpoint] = useState("");
-  const [llmApiKey, setLlmApiKey] = useState("");
+  // LLM fields: a model on one of the shared connections (#156).
+  const [llmConnectionId, setLlmConnectionId] = useState("");
   const [llmModel, setLlmModel] = useState("");
   const [llmMode, setLlmMode] = useState<"completions" | "responses">("completions");
+  const { data: connectionsView } = useModelConnections();
+  const llmConnections = pickableConnections(connectionsView?.connections, llmConnectionId);
+  const llmConnection = llmConnections.find((connection) => connection.id === llmConnectionId);
 
   // The backend never returns the saved API key, only `has_api_key`. A blank
   // key field then keeps the saved key (same provider and endpoint only).
@@ -86,8 +91,7 @@ export default function TranslateTab() {
           setGenericResultPath(parsed.result_path || "data");
           break;
         case "llm":
-          setLlmEndpoint(parsed.endpoint || "");
-          setLlmApiKey(parsed.api_key || "");
+          setLlmConnectionId(parsed.connection_id || "");
           setLlmModel(parsed.model || "");
           setLlmMode(parsed.mode || "completions");
           break;
@@ -117,8 +121,7 @@ export default function TranslateTab() {
       case "llm":
         return JSON.stringify({
           type: "llm",
-          endpoint: llmEndpoint,
-          api_key: llmApiKey,
+          connection_id: llmConnectionId,
           model: llmModel,
           mode: llmMode,
         });
@@ -296,57 +299,32 @@ export default function TranslateTab() {
       case "llm":
         return (
           <>
-            <div className="field">
-              <label htmlFor="translate-llm-endpoint" className="field__label">{t("translate.endpoint")}</label>
-              <input
-                id="translate-llm-endpoint"
-                name="llm_endpoint"
-                type="url"
-                className="input"
-                value={llmEndpoint}
-                onChange={(e) => setLlmEndpoint(e.target.value)}
-                placeholder="https://api.openai.com/v1"
-                autoComplete="off"
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="translate-llm-api-key" className="field__label">{t("translate.apiKey")}</label>
-              <input
-                id="translate-llm-api-key"
-                name="llm_api_key"
-                className="input"
-                type="password"
-                value={llmApiKey}
-                onChange={(e) => setLlmApiKey(e.target.value)}
-                placeholder={apiKeyPlaceholder("llm", "your-api-key")}
-                autoComplete="current-password"
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="translate-llm-model" className="field__label">{t("translate.model")}</label>
-              <input
-                id="translate-llm-model"
-                name="llm_model"
-                className="input"
-                value={llmModel}
-                onChange={(e) => setLlmModel(e.target.value)}
-                placeholder="gpt-4o-mini"
-                autoComplete="off"
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="translate-llm-mode" className="field__label">{t("translate.mode")}</label>
-              <select
-                id="translate-llm-mode"
-                name="llm_mode"
-                className="select"
-                value={llmMode}
-                onChange={(e) => setLlmMode(e.target.value as "completions" | "responses")}
-              >
-                <option value="completions">{t("translate.modeCompletions")}</option>
-                <option value="responses">{t("translate.modeResponses")}</option>
-              </select>
-            </div>
+            {llmConnections.length === 0 && (
+              <SettingsNotice tone="info">{t("aiSettings.addConnectionFirst", "Add a model connection above first.")}</SettingsNotice>
+            )}
+            <ConnectionSelect
+              id="translate-llm-connection"
+              connections={llmConnections}
+              value={llmConnectionId}
+              onChange={setLlmConnectionId}
+            />
+            <ModelInput id="translate-llm-model" connectionId={llmConnectionId} value={llmModel} onChange={setLlmModel} />
+            {llmConnection?.kind === "openai_compatible" && (
+              <div className="field">
+                <label htmlFor="translate-llm-mode" className="field__label">{t("translate.mode")}</label>
+                <select
+                  id="translate-llm-mode"
+                  name="llm_mode"
+                  className="select"
+                  value={llmMode}
+                  onChange={(e) => setLlmMode(e.target.value as "completions" | "responses")}
+                >
+                  <option value="completions">{t("translate.modeCompletions")}</option>
+                  <option value="responses">{t("translate.modeResponses")}</option>
+                </select>
+              </div>
+            )}
+            {llmConnection?.kind === "chatgpt" && <ChatGptPlanNote />}
           </>
         );
     }
@@ -354,7 +332,10 @@ export default function TranslateTab() {
 
   return (
     <div>
-      <SettingsSection title={t("translate.engineTitle")}>
+      <SettingsSection
+        title={t("translate.title")}
+        description={t("translate.sectionDesc", "Only what you choose to translate is sent, when you ask. Translation doesn't need the assistant.")}
+      >
         <Checkbox
           checked={isEnabled}
           onChange={(e) => setIsEnabled(e.target.checked)}

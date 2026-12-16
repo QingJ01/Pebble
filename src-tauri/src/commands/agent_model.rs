@@ -1,12 +1,18 @@
-//! The AI model the assistant uses (#107): an OpenAI-compatible endpoint
-//! (cloud or local, e.g. Ollama / LM Studio), a model name and an API key.
+//! The AI model the assistant uses (#107): a model on one of the shared
+//! model connections (#156), stored as `{connection_id, model}` encrypted in
+//! `secure_user_data` (never in cloud backups' plaintext part).
 //!
-//! Stored encrypted in `secure_user_data` (never in cloud backups). The
+//! Earlier versions stored the endpoint, model and API key here
+//! ([`AgentModelConfig`]); those are still read until
+//! `model_connections::migrate` has turned them into a connection. The
 //! webview only learns whether a key is saved, never the key itself.
 
 use std::time::{Duration, Instant};
 
 use crate::commands::encrypted_store::{load_secure_user_data, store_secure_user_data};
+use crate::commands::model_connections::{
+    self, assistant_target, load_connections, ConnectionKind, ModelTarget, Purpose,
+};
 use crate::commands::network::get_global_proxy_raw;
 use crate::state::AppState;
 use pebble_core::PebbleError;
@@ -18,6 +24,7 @@ type CmdResult<T> = std::result::Result<T, PebbleError>;
 
 const STORE_KEY: &str = "agent_model";
 
+/// What earlier versions stored: the service itself.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentModelConfig {
     pub endpoint: String,
@@ -26,16 +33,43 @@ pub struct AgentModelConfig {
     pub api_key: String,
 }
 
-/// What the webview may see.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentModelView {
-    pub configured: bool,
-    pub endpoint: String,
+/// The assistant's model on a shared connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssistantSelection {
+    pub connection_id: String,
     pub model: String,
-    pub has_api_key: bool,
-    /// The endpoint is on this machine (mail never leaves the device).
-    pub local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoredAssistant {
+    Selection(AssistantSelection),
+    Legacy(AgentModelConfig),
+}
+
+/// Parse what is stored under `agent_model`, in either shape.
+pub(crate) fn parse_stored(bytes: &[u8]) -> Option<StoredAssistant> {
+    if let Ok(selection) = serde_json::from_slice::<AssistantSelection>(bytes) {
+        return Some(StoredAssistant::Selection(selection));
+    }
+    serde_json::from_slice::<AgentModelConfig>(bytes)
+        .ok()
+        .map(StoredAssistant::Legacy)
+}
+
+pub(crate) fn load_selection(state: &AppState) -> CmdResult<Option<StoredAssistant>> {
+    Ok(
+        load_secure_user_data(&state.crypto, &state.store, STORE_KEY)?
+            .and_then(|bytes| parse_stored(&bytes)),
+    )
+}
+
+pub(crate) fn save_selection(state: &AppState, selection: &AssistantSelection) -> CmdResult<()> {
+    let bytes = serde_json::to_vec(selection).map_err(|e| PebbleError::Internal(e.to_string()))?;
+    store_secure_user_data(&state.crypto, &state.store, STORE_KEY, &bytes)
+}
+
+pub(crate) fn delete_selection(state: &AppState) -> CmdResult<()> {
+    state.store.delete_secure_user_data(STORE_KEY)
 }
 
 /// Normalise the endpoint and return the Chat Completions URL. Accepts a
@@ -79,47 +113,11 @@ fn is_local_host(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".localhost")
 }
 
-fn is_local_endpoint(endpoint: &str) -> bool {
+pub(crate) fn is_local_endpoint(endpoint: &str) -> bool {
     url::Url::parse(endpoint.trim())
         .ok()
         .and_then(|url| url.host_str().map(is_local_host))
         .unwrap_or(false)
-}
-
-pub(crate) fn load_config(state: &AppState) -> CmdResult<Option<AgentModelConfig>> {
-    let Some(bytes) = load_secure_user_data(&state.crypto, &state.store, STORE_KEY)? else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_slice::<AgentModelConfig>(&bytes).ok())
-}
-
-fn save_config(state: &AppState, config: &AgentModelConfig) -> CmdResult<()> {
-    let bytes = serde_json::to_vec(config).map_err(|e| PebbleError::Internal(e.to_string()))?;
-    store_secure_user_data(&state.crypto, &state.store, STORE_KEY, &bytes)
-}
-
-pub fn view_of(config: Option<&AgentModelConfig>) -> AgentModelView {
-    match config {
-        Some(config) => AgentModelView {
-            configured: !config.endpoint.is_empty() && !config.model.is_empty(),
-            endpoint: config.endpoint.clone(),
-            model: config.model.clone(),
-            has_api_key: !config.api_key.is_empty(),
-            local: is_local_endpoint(&config.endpoint),
-        },
-        None => AgentModelView {
-            configured: false,
-            endpoint: String::new(),
-            model: String::new(),
-            has_api_key: false,
-            local: false,
-        },
-    }
-}
-
-#[tauri::command]
-pub async fn get_agent_model(state: State<'_, AppState>) -> CmdResult<AgentModelView> {
-    Ok(view_of(load_config(&state)?.as_ref()))
 }
 
 /// Same scheme, host and port.
@@ -130,87 +128,143 @@ fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
-/// Merge a submission with the saved config: an empty `api_key` keeps the
-/// saved key unless `clear_api_key` is set.
-fn merge(
-    saved: Option<AgentModelConfig>,
-    endpoint: String,
-    model: String,
+/// The key to keep for a connection being saved: a typed key wins, an empty
+/// one keeps the saved key unless `clear_api_key`. The saved key only ever
+/// goes back to the server it was saved for: a new host (typed before its
+/// key, or by script in the webview) must get its own key.
+pub(crate) fn merge_api_key(
+    saved: Option<(String, String)>,
+    endpoint: &str,
     api_key: Option<String>,
     clear_api_key: bool,
-) -> AgentModelConfig {
-    // The saved key only ever goes back to the server it was saved for:
-    // a new host (typed before its key, or by script in the webview) must
-    // get its own key.
-    let endpoint_trimmed = endpoint.trim().trim_end_matches('/').to_string();
+) -> String {
     let saved_key = saved
-        .filter(|config| same_origin(&config.endpoint, &endpoint_trimmed))
-        .map(|config| config.api_key)
+        .filter(|(saved_endpoint, _)| same_origin(saved_endpoint, endpoint))
+        .map(|(_, key)| key)
         .unwrap_or_default();
-    let api_key = match api_key.map(|key| key.trim().to_string()) {
+    match api_key.map(|key| key.trim().to_string()) {
         Some(key) if !key.is_empty() => key,
         _ if clear_api_key => String::new(),
         _ => saved_key,
-    };
-    AgentModelConfig {
-        endpoint: endpoint.trim().trim_end_matches('/').to_string(),
-        model: model.trim().to_string(),
-        api_key,
     }
 }
 
+/// What the webview may see.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelView {
+    pub configured: bool,
+    pub connection_id: String,
+    pub connection_name: String,
+    pub endpoint: String,
+    pub model: String,
+    pub has_api_key: bool,
+    /// The endpoint is on this machine (mail never leaves the device).
+    pub local: bool,
+    /// It runs on the user's ChatGPT plan.
+    pub chatgpt: bool,
+    /// Automatic work (notification triage, summaries) may use it: never
+    /// the ChatGPT plan.
+    pub background: bool,
+}
+
+impl AgentModelView {
+    fn none() -> Self {
+        Self {
+            configured: false,
+            connection_id: String::new(),
+            connection_name: String::new(),
+            endpoint: String::new(),
+            model: String::new(),
+            has_api_key: false,
+            local: false,
+            chatgpt: false,
+            background: false,
+        }
+    }
+}
+
+fn view(state: &AppState) -> CmdResult<AgentModelView> {
+    Ok(match load_selection(state)? {
+        None => AgentModelView::none(),
+        Some(StoredAssistant::Legacy(config)) => AgentModelView {
+            configured: !config.endpoint.is_empty() && !config.model.is_empty(),
+            local: is_local_endpoint(&config.endpoint),
+            has_api_key: !config.api_key.is_empty(),
+            connection_name: model_connections::default_name(&config.endpoint),
+            endpoint: config.endpoint,
+            model: config.model,
+            background: true,
+            ..AgentModelView::none()
+        },
+        Some(StoredAssistant::Selection(selection)) => {
+            let connections = load_connections(state)?;
+            match connections.get(&selection.connection_id) {
+                None => AgentModelView::none(),
+                Some(connection) => {
+                    let configured = !selection.model.trim().is_empty();
+                    match &connection.kind {
+                        ConnectionKind::OpenaiCompatible { endpoint, api_key } => AgentModelView {
+                            configured,
+                            connection_id: connection.id.clone(),
+                            connection_name: connection.name.clone(),
+                            endpoint: endpoint.clone(),
+                            model: selection.model,
+                            has_api_key: !api_key.is_empty(),
+                            local: is_local_endpoint(endpoint),
+                            chatgpt: false,
+                            background: configured,
+                        },
+                        ConnectionKind::Chatgpt => AgentModelView {
+                            configured,
+                            connection_id: connection.id.clone(),
+                            connection_name: connection.name.clone(),
+                            model: selection.model,
+                            chatgpt: true,
+                            ..AgentModelView::none()
+                        },
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[tauri::command]
+pub async fn get_agent_model(state: State<'_, AppState>) -> CmdResult<AgentModelView> {
+    view(&state)
+}
+
+/// Use `model` on connection `connection_id` for the assistant.
 #[tauri::command]
 pub async fn set_agent_model(
     state: State<'_, AppState>,
-    endpoint: String,
+    connection_id: String,
     model: String,
-    api_key: Option<String>,
-    clear_api_key: Option<bool>,
 ) -> CmdResult<AgentModelView> {
-    let config = merge(
-        load_config(&state)?,
-        endpoint,
-        model,
-        api_key,
-        clear_api_key.unwrap_or(false),
-    );
-    chat_completions_url(&config.endpoint)?;
-    if config.model.is_empty() {
+    let model = model.trim().to_string();
+    if model.is_empty() {
         return Err(PebbleError::Validation("Enter a model name".into()));
     }
-    save_config(&state, &config)?;
-    Ok(view_of(Some(&config)))
+    if load_connections(&state)?.get(&connection_id).is_none() {
+        return Err(PebbleError::Validation("Choose a connection".into()));
+    }
+    save_selection(
+        &state,
+        &AssistantSelection {
+            connection_id,
+            model,
+        },
+    )?;
+    view(&state)
 }
 
 #[tauri::command]
 pub async fn clear_agent_model(state: State<'_, AppState>) -> CmdResult<()> {
-    state.store.delete_secure_user_data(STORE_KEY)
+    delete_selection(&state)
 }
 
-/// The translation settings' LLM provider, if it is one, as a starting point.
-#[tauri::command]
-pub async fn import_agent_model_from_translate(
-    state: State<'_, AppState>,
-) -> CmdResult<Option<AgentModelView>> {
-    let Some(pebble_translate::types::TranslateProviderConfig::LLM {
-        endpoint,
-        api_key,
-        model,
-        ..
-    }) = crate::commands::translate::load_stored_provider_config(&state)?
-    else {
-        return Ok(None);
-    };
-    let config = AgentModelConfig {
-        endpoint,
-        model,
-        api_key,
-    };
-    save_config(&state, &config)?;
-    Ok(Some(view_of(Some(&config))))
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModelTest {
     pub ok: bool,
@@ -218,61 +272,83 @@ pub struct AgentModelTest {
     pub message: String,
 }
 
-/// Send a one-line request to check the endpoint, model and key. Fields
-/// left empty use the saved values.
+/// Send a one-line request to check a model on a connection. Without
+/// arguments, the assistant's saved choice.
 #[tauri::command]
 pub async fn test_agent_model(
     state: State<'_, AppState>,
-    endpoint: Option<String>,
+    connection_id: Option<String>,
     model: Option<String>,
-    api_key: Option<String>,
 ) -> CmdResult<AgentModelTest> {
-    let saved = load_config(&state)?.unwrap_or_default();
-    let config = merge(
-        Some(saved.clone()),
-        endpoint
-            .filter(|e| !e.trim().is_empty())
-            .unwrap_or(saved.endpoint),
-        model
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(saved.model),
-        api_key,
-        false,
-    );
-    let url = chat_completions_url(&config.endpoint)?;
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-    let client = TranslateService::http_client_with_proxy(proxy.as_ref())?;
+    let target = match (connection_id, model) {
+        (Some(id), Some(model)) if !model.trim().is_empty() => {
+            let connections = load_connections(&state)?;
+            match connections.get(&id).map(|c| &c.kind) {
+                Some(ConnectionKind::OpenaiCompatible { endpoint, api_key }) => ModelTarget::Api {
+                    endpoint: endpoint.clone(),
+                    api_key: api_key.clone(),
+                    model: model.trim().to_string(),
+                },
+                Some(ConnectionKind::Chatgpt) => ModelTarget::ChatGpt {
+                    model: model.trim().to_string(),
+                },
+                None => return Err(PebbleError::Validation("Choose a connection".into())),
+            }
+        }
+        _ => assistant_target(&state, Purpose::Chat)?
+            .ok_or_else(|| PebbleError::Validation("Choose a connection and a model".into()))?,
+    };
     let started = Instant::now();
-    let mut request = client
-        .post(&url)
-        .timeout(Duration::from_secs(30))
-        .json(&test_body(&config.model));
-    if !config.api_key.is_empty() {
-        request = request.bearer_auth(&config.api_key);
-    }
-    let result = request.send().await;
+    let outcome = match target {
+        ModelTarget::Api {
+            endpoint,
+            api_key,
+            model,
+        } => test_api(&state, &endpoint, &api_key, &model).await?,
+        ModelTarget::ChatGpt { model } => crate::chatgpt::responses::test_model(&state, &model)
+            .await
+            .map_err(|e| e.to_string()),
+    };
     let latency_ms = started.elapsed().as_millis() as u64;
-    Ok(match result {
-        Ok(response) if response.status().is_success() => AgentModelTest {
+    Ok(match outcome {
+        Ok(()) => AgentModelTest {
             ok: true,
             latency_ms,
             message: String::new(),
         },
+        Err(message) => AgentModelTest {
+            ok: false,
+            latency_ms,
+            message,
+        },
+    })
+}
+
+async fn test_api(
+    state: &AppState,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+) -> CmdResult<Result<(), String>> {
+    let url = chat_completions_url(endpoint)?;
+    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
+    let client = TranslateService::http_client_with_proxy(proxy.as_ref())?;
+    let mut request = client
+        .post(&url)
+        .timeout(Duration::from_secs(30))
+        .json(&test_body(model));
+    if !api_key.is_empty() {
+        request = request.bearer_auth(api_key);
+    }
+    Ok(match request.send().await {
+        Ok(response) if response.status().is_success() => Ok(()),
         Ok(response) => {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             let detail: String = body.chars().take(200).collect();
-            AgentModelTest {
-                ok: false,
-                latency_ms,
-                message: format!("HTTP {status}: {detail}"),
-            }
+            Err(format!("HTTP {status}: {detail}"))
         }
-        Err(error) => AgentModelTest {
-            ok: false,
-            latency_ms,
-            message: network_error(error),
-        },
+        Err(error) => Err(network_error(error)),
     })
 }
 
@@ -288,7 +364,7 @@ fn test_body(model: &str) -> serde_json::Value {
 }
 
 /// A request error without the URL (it can carry an account id or a key).
-fn network_error(error: reqwest::Error) -> String {
+pub(crate) fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "The model didn't answer within 30 seconds".into()
     } else {
@@ -355,88 +431,47 @@ mod tests {
 
     #[test]
     fn saved_key_is_kept_unless_replaced_or_cleared() {
-        let saved = AgentModelConfig {
-            endpoint: "https://a".into(),
-            model: "m".into(),
-            api_key: "sk-old".into(),
-        };
+        let saved = || Some(("https://a".to_string(), "sk-old".to_string()));
         assert_eq!(
-            merge(
-                Some(saved.clone()),
-                "https://a/v1/".into(),
-                " m2 ".into(),
-                None,
-                false
-            )
-            .api_key,
+            merge_api_key(saved(), "https://a/v1/", None, false),
             "sk-old",
-            "same server, other path or model"
+            "same server, other path"
         );
         assert_eq!(
-            merge(
-                Some(saved.clone()),
-                "https://a".into(),
-                "m2".into(),
-                Some("  ".into()),
-                false
-            )
-            .api_key,
+            merge_api_key(saved(), "https://a", Some("  ".into()), false),
             "sk-old"
         );
         assert_eq!(
-            merge(
-                Some(saved.clone()),
-                "https://b".into(),
-                "m2".into(),
-                None,
-                false
-            )
-            .api_key,
+            merge_api_key(saved(), "https://b", None, false),
             "",
             "a new server never gets the saved key"
         );
+        assert_eq!(merge_api_key(saved(), "http://a", None, false), "");
         assert_eq!(
-            merge(
-                Some(saved.clone()),
-                "http://a".into(),
-                "m2".into(),
-                None,
-                false
-            )
-            .api_key,
-            ""
-        );
-        assert_eq!(
-            merge(
-                Some(saved.clone()),
-                "https://b".into(),
-                "m2".into(),
-                Some("sk-new".into()),
-                false
-            )
-            .api_key,
+            merge_api_key(saved(), "https://b", Some("sk-new".into()), false),
             "sk-new"
         );
-        assert_eq!(
-            merge(Some(saved), "https://b".into(), "m2".into(), None, true).api_key,
-            ""
-        );
-        let merged = merge(None, "https://b/".into(), " m2 ".into(), None, false);
-        assert_eq!(
-            (merged.endpoint.as_str(), merged.model.as_str()),
-            ("https://b", "m2")
-        );
+        assert_eq!(merge_api_key(saved(), "https://a", None, true), "");
+        assert_eq!(merge_api_key(None, "https://b", None, false), "");
     }
 
     #[test]
-    fn the_view_never_carries_the_key() {
-        let view = view_of(Some(&AgentModelConfig {
-            endpoint: "http://localhost:11434".into(),
-            model: "qwen2.5".into(),
-            api_key: "sk-secret".into(),
-        }));
-        assert!(view.configured && view.has_api_key && view.local);
-        assert!(!serde_json::to_string(&view).unwrap().contains("sk-secret"));
-        assert!(!view_of(None).configured);
+    fn both_stored_shapes_are_read() {
+        assert_eq!(
+            parse_stored(br#"{"connection_id":"c1","model":"m"}"#),
+            Some(StoredAssistant::Selection(AssistantSelection {
+                connection_id: "c1".into(),
+                model: "m".into()
+            }))
+        );
+        assert_eq!(
+            parse_stored(br#"{"endpoint":"https://a","model":"m","api_key":"sk"}"#),
+            Some(StoredAssistant::Legacy(AgentModelConfig {
+                endpoint: "https://a".into(),
+                model: "m".into(),
+                api_key: "sk".into()
+            }))
+        );
+        assert_eq!(parse_stored(b"nonsense"), None);
     }
 }

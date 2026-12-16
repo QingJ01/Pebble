@@ -9,7 +9,14 @@ import { useComposeStore } from "./compose.store";
 import { useMailStore } from "./mail.store";
 
 export type ActiveView = "inbox" | "kanban" | "contacts" | "settings" | "search" | "snoozed" | "starred" | "compose" | "agent";
-export type SettingsTab = "accounts" | "general" | "notifications" | "assistant" | "connections" | "proxy" | "appearance" | "privacy" | "rules" | "remoteWrites" | "mailArchive" | "translation" | "shortcuts" | "cloudSync" | "about";
+export type SettingsTab = "accounts" | "general" | "notifications" | "ai" | "connections" | "proxy" | "appearance" | "privacy" | "rules" | "remoteWrites" | "mailArchive" | "shortcuts" | "cloudSync" | "about";
+
+/** The assistant's and translation's own tabs became "AI & Translation" (#156). */
+function storedSettingsTab(): SettingsTab {
+  const stored = profileSessionStorage.getItem("pebble-settings-tab");
+  if (stored === "assistant" || stored === "translation") return "ai";
+  return (stored as SettingsTab) || "accounts";
+}
 export type Theme = "light" | "dark" | "system";
 export type { Language } from "@/lib/language";
 export type NetworkStatus = "online" | "offline";
@@ -373,7 +380,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   },
   searchQuery: "",
   setSearchQuery: (q) => set({ searchQuery: q }),
-  settingsTab: (profileSessionStorage.getItem("pebble-settings-tab") as SettingsTab) || "accounts",
+  settingsTab: storedSettingsTab(),
   setSettingsTab: (tab) => {
     profileSessionStorage.setItem("pebble-settings-tab", tab);
     set({ settingsTab: tab });

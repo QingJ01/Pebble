@@ -127,17 +127,37 @@ pub async fn translate_text(
         .map_err(|e| PebbleError::Translate(format!("Invalid config: {e}")))?;
 
     validate_provider_config(&provider_config)?;
+    run_translation(&state, provider_config, &text, &from_lang, &to_lang).await
+}
 
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-
-    TranslateService::translate_with_proxy(
-        &provider_config,
-        proxy.as_ref(),
-        &text,
-        &from_lang,
-        &to_lang,
-    )
-    .await
+/// Translate with a validated config: a model connection is resolved first
+/// (#156), and the ChatGPT plan runs through `crate::chatgpt` (#155). Only
+/// called for a translation the user asked for.
+async fn run_translation(
+    state: &AppState,
+    provider_config: TranslateProviderConfig,
+    text: &str,
+    from_lang: &str,
+    to_lang: &str,
+) -> std::result::Result<TranslateResult, PebbleError> {
+    match crate::commands::model_connections::resolve_translate_llm(state, provider_config)? {
+        Ok(provider_config) => {
+            let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
+            TranslateService::translate_with_proxy(
+                &provider_config,
+                proxy.as_ref(),
+                text,
+                from_lang,
+                to_lang,
+            )
+            .await
+        }
+        Err(chatgpt_model) => {
+            crate::chatgpt::responses::translate(state, &chatgpt_model, text, from_lang, to_lang)
+                .await
+                .map_err(|e| PebbleError::Translate(e.to_string()))
+        }
+    }
 }
 
 /// Validate a translate config restored from passphrase-encrypted backup
@@ -267,6 +287,8 @@ fn resolve_submitted_config(
 pub async fn get_translate_config(
     state: State<'_, AppState>,
 ) -> std::result::Result<Option<TranslateConfig>, PebbleError> {
+    // An LLM service of an earlier version becomes a shared connection.
+    crate::commands::model_connections::migrate(&state)?;
     let config = state.store.get_translate_config()?;
     // Never hand the decrypted API key to the webview.
     match config {
@@ -314,6 +336,27 @@ fn validate_provider_config(
     match provider_config {
         TranslateProviderConfig::DeepLX { endpoint } => validate_translate_url(endpoint),
         TranslateProviderConfig::GenericApi { endpoint, .. } => validate_translate_url(endpoint),
+        // A shared connection's endpoint was checked when it was saved.
+        TranslateProviderConfig::LLM {
+            connection_id: Some(id),
+            model,
+            ..
+        } => {
+            if id.trim().is_empty() {
+                Err(PebbleError::Validation(
+                    "Choose a connection for the translation model".into(),
+                ))
+            } else if model.trim().is_empty() {
+                Err(PebbleError::Validation(
+                    "Choose a model for translation".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        TranslateProviderConfig::LLM { endpoint, .. } if endpoint.trim().is_empty() => Err(
+            PebbleError::Validation("Choose a connection for the translation model".into()),
+        ),
         TranslateProviderConfig::LLM { endpoint, .. } => validate_translate_url(endpoint),
         TranslateProviderConfig::DeepL { .. } => Ok(()), // uses official API, no custom URL
     }
@@ -357,16 +400,7 @@ pub async fn test_translate_connection(
     // Fills a blank API key from the stored config (same provider/endpoint
     // only) and validates endpoint URLs before making any requests.
     let provider_config = resolve_submitted_config(&state, &config)?;
-
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-    let result = TranslateService::translate_with_proxy(
-        &provider_config,
-        proxy.as_ref(),
-        "Hello",
-        "en",
-        "zh",
-    )
-    .await?;
+    let result = run_translation(&state, provider_config, "Hello", "en", "zh").await?;
     Ok(result.translated)
 }
 

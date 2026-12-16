@@ -36,11 +36,11 @@ function aiSection() {
 }
 
 describe("AI help with notifications", () => {
-  let model: { configured: boolean; endpoint: string; model: string; hasApiKey: boolean; local: boolean };
+  let model: { configured: boolean; endpoint: string; model: string; hasApiKey: boolean; local: boolean; connectionId: string; connectionName: string; chatgpt: boolean; background: boolean };
   let own: Record<string, NotifyPrefs>;
   let saved: Array<{ accountId: string | null; prefs: NotifyPrefs }>;
   beforeEach(() => {
-    model = { configured: true, endpoint: "https://api.example.com", model: "m", hasApiKey: true, local: false };
+    model = { configured: true, endpoint: "https://api.example.com", model: "m", hasApiKey: true, local: false, connectionId: "c1", connectionName: "api.example.com", chatgpt: false, background: true };
     own = {};
     saved = [];
     mockInvoke.mockReset();
@@ -66,13 +66,13 @@ describe("AI help with notifications", () => {
   });
 
   it("asks for a model first", async () => {
-    model = { ...model, configured: false };
+    model = { ...model, configured: false, background: false };
     const setSettingsTab = vi.fn();
     useUIStore.setState({ setSettingsTab });
     renderTab();
     const section = await aiSection();
     fireEvent.click(await within(section).findByRole("button", { name: "Set up a model" }));
-    expect(setSettingsTab).toHaveBeenCalledWith("assistant");
+    expect(setSettingsTab).toHaveBeenCalledWith("ai");
   });
 
   it("says what is sent where, turns it on per account and keeps Gmail out", async () => {
