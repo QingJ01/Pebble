@@ -12,7 +12,7 @@ import { extractErrorMessage } from "../../lib/extractErrorMessage";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import { SettingsNotice, SettingsSection } from "./SettingsLayout";
-import { useModelConnections } from "@/features/ai/api";
+import { connectionsKey, useModelConnections } from "@/features/ai/api";
 import { ConnectionSelect, ModelInput, pickableConnections } from "@/features/ai/ModelFields";
 import ChatGptPlanNote from "@/features/ai/ChatGptPlanNote";
 
@@ -171,6 +171,9 @@ export default function TranslateTab() {
       const configJson = buildConfigJson();
       await saveTranslateConfig(providerType, configJson, isEnabled);
       void queryClient.invalidateQueries({ queryKey: translateConfigKey });
+      // Which connection translation uses changed: the connection list and
+      // its remove dialog name the features that would stop.
+      void queryClient.invalidateQueries({ queryKey: connectionsKey });
       setStatusMsg(t("translate.configSaved"));
       setStatusType("success");
     } catch (err: unknown) {

@@ -97,6 +97,10 @@ describe("TranslateTab", () => {
     const [provider, saved] = vi.mocked(saveTranslateConfig).mock.calls[0];
     expect(provider).toBe("llm");
     expect(JSON.parse(saved)).toEqual({ type: "llm", connection_id: "c-openai", model: "gpt-4o-mini", mode: "completions" });
+    // The connection list learns that translation now uses this connection.
+    await waitFor(() =>
+      expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "get_model_connections")).toHaveLength(2),
+    );
   });
 
   it("can translate on the ChatGPT plan, with no API mode to choose (#155)", async () => {
