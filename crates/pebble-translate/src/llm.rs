@@ -76,17 +76,18 @@ pub async fn translate(
 }
 
 /// The API URL for an endpoint written as a base URL (`https://x`), one
-/// ending in `/v1`, or the full URL of either API.
+/// ending in `/v1`, or the full URL of either API. A full URL is kept as
+/// written, `/v1` or not (`https://gateway/api/chat/completions`), the same
+/// as the assistant does with the shared connection.
 pub fn api_url(endpoint: &str, mode: &LLMMode) -> String {
     let trimmed = endpoint.trim().trim_end_matches('/');
-    let base = trimmed
+    let base = match trimmed
         .strip_suffix("/chat/completions")
         .or_else(|| trimmed.strip_suffix("/responses"))
-        .unwrap_or(trimmed);
-    let base = if base.ends_with("/v1") {
-        base.to_string()
-    } else {
-        format!("{base}/v1")
+    {
+        Some(base) => base.to_string(),
+        None if trimmed.ends_with("/v1") => trimmed.to_string(),
+        None => format!("{trimmed}/v1"),
     };
     match mode {
         LLMMode::Completions => format!("{base}/chat/completions"),
@@ -140,6 +141,30 @@ mod tests {
         assert_eq!(
             api_url("http://localhost:11434", &LLMMode::Responses),
             "http://localhost:11434/v1/responses"
+        );
+    }
+
+    #[test]
+    fn full_urls_without_v1_are_kept_as_written() {
+        let gateway = "https://gateway.example/api/chat/completions";
+        assert_eq!(api_url(gateway, &LLMMode::Completions), gateway);
+        assert_eq!(
+            api_url(gateway, &LLMMode::Responses),
+            "https://gateway.example/api/responses"
+        );
+        assert_eq!(
+            api_url(
+                "https://gateway.example/api/responses/",
+                &LLMMode::Responses
+            ),
+            "https://gateway.example/api/responses"
+        );
+        assert_eq!(
+            api_url(
+                "https://gateway.example/api/responses",
+                &LLMMode::Completions
+            ),
+            "https://gateway.example/api/chat/completions"
         );
     }
 

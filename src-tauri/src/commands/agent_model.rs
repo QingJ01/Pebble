@@ -396,6 +396,24 @@ mod tests {
     }
 
     #[test]
+    fn translation_calls_the_same_url_as_the_assistant() {
+        use pebble_translate::{llm::api_url, types::LLMMode};
+        for endpoint in [
+            "https://api.example.com",
+            "https://api.example.com/v1/",
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://gateway.example/api/chat/completions",
+            "http://localhost:11434",
+        ] {
+            assert_eq!(
+                api_url(endpoint, &LLMMode::Completions),
+                chat_completions_url(endpoint).unwrap(),
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
     fn endpoint_urls_are_normalised() {
         assert_eq!(
             chat_completions_url("https://api.example.com").unwrap(),
