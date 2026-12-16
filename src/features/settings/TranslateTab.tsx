@@ -1,9 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   getTranslateConfig,
   saveTranslateConfig,
   testTranslateConnection,
+  type TranslateConfig,
 } from "../../lib/api";
 import { useToastStore } from "@/stores/toast.store";
 import { extractErrorMessage } from "../../lib/extractErrorMessage";
@@ -15,6 +17,10 @@ import { ConnectionSelect, ModelInput, pickableConnections } from "@/features/ai
 import ChatGptPlanNote from "@/features/ai/ChatGptPlanNote";
 
 type ProviderType = "deeplx" | "deepl" | "generic_api" | "llm";
+
+/** The stored translation config. Removing the model connection it uses
+ *  deletes it (#156), and that refetch resets the form. */
+export const translateConfigKey = ["translate", "config"] as const;
 
 const PROVIDER_OPTIONS: { value: ProviderType; label: string; labelKey?: string }[] = [
   { value: "deeplx", label: "DeepLX" },
@@ -60,15 +66,45 @@ export default function TranslateTab() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
 
+  const queryClient = useQueryClient();
+  const { data: storedConfig, isSuccess: storedLoaded } = useQuery({
+    queryKey: translateConfigKey,
+    queryFn: getTranslateConfig,
+  });
+  // The stored config last shown in the form: a refetch that returns the
+  // same one keeps what the user is typing.
+  const shownConfig = useRef<string | undefined>(undefined);
+
   useEffect(() => {
-    loadConfig();
-  }, []);
+    if (!storedLoaded) return;
+    const snapshot = JSON.stringify(storedConfig ?? null);
+    if (snapshot === shownConfig.current) return;
+    shownConfig.current = snapshot;
+    showConfig(storedConfig ?? null);
+  }, [storedConfig, storedLoaded]);
 
-  async function loadConfig() {
+  /** Fill the form from the stored config, or its defaults when there is
+   *  none (never set up, or its model connection was removed). */
+  function showConfig(cfg: TranslateConfig | null) {
+    setDeeplxEndpoint("");
+    setDeeplApiKey("");
+    setDeeplUseFree(false);
+    setGenericEndpoint("");
+    setGenericApiKey("");
+    setGenericSourceLangParam("source_lang");
+    setGenericTargetLangParam("target_lang");
+    setGenericTextParam("text");
+    setGenericResultPath("data");
+    setLlmConnectionId("");
+    setLlmModel("");
+    setLlmMode("completions");
+    setSavedKeyProvider(null);
+    if (!cfg) {
+      setProviderType("deeplx");
+      setIsEnabled(false);
+      return;
+    }
     try {
-      const cfg = await getTranslateConfig();
-      if (!cfg) return;
-
       setProviderType(cfg.provider_type as ProviderType);
       setIsEnabled(cfg.is_enabled);
 
@@ -134,6 +170,7 @@ export default function TranslateTab() {
     try {
       const configJson = buildConfigJson();
       await saveTranslateConfig(providerType, configJson, isEnabled);
+      void queryClient.invalidateQueries({ queryKey: translateConfigKey });
       setStatusMsg(t("translate.configSaved"));
       setStatusType("success");
     } catch (err: unknown) {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -46,8 +46,7 @@ function config(json: Record<string, unknown>) {
   return { id: "active", provider_type: json.type as string, config: JSON.stringify(json), is_enabled: true, created_at: 1, updated_at: 1 };
 }
 
-function wrap() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function wrap(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <TranslateTab />
@@ -111,5 +110,29 @@ describe("TranslateTab", () => {
     expect(screen.getByRole("option", { name: "ChatGPT plan" })).toBeTruthy();
     expect(screen.queryByLabelText("API mode")).toBeNull();
     expect(screen.getByText("Using ChatGPT plan")).toBeTruthy();
+  });
+
+  it("resets when its connection is removed, and keeps edits on an unchanged refetch (#156)", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getTranslateConfig).mockResolvedValue(
+      config({ type: "llm", connection_id: "c-openai", model: "gpt-4o-mini", mode: "completions" }),
+    );
+    wrap(client);
+    const model = (await screen.findByDisplayValue("gpt-4o-mini")) as HTMLInputElement;
+    const enabled = screen.getByLabelText("translate.enableTranslation") as HTMLInputElement;
+    expect(enabled.checked).toBe(true);
+
+    // Reloading the same stored config keeps what the user is typing.
+    fireEvent.change(model, { target: { value: "gpt-4.1-mini" } });
+    await act(() => client.invalidateQueries({ queryKey: ["translate", "config"] }));
+    expect(vi.mocked(getTranslateConfig)).toHaveBeenCalledTimes(2);
+    expect(model.value).toBe("gpt-4.1-mini");
+
+    // Removing the connection deleted the config: the form starts over.
+    vi.mocked(getTranslateConfig).mockResolvedValue(null);
+    await act(() => client.invalidateQueries({ queryKey: ["translate", "config"] }));
+    await waitFor(() => expect((screen.getByLabelText("translate.provider") as HTMLSelectElement).value).toBe("deeplx"));
+    expect((screen.getByLabelText("translate.enableTranslation") as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByLabelText("Connection")).toBeNull();
   });
 });

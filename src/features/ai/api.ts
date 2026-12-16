@@ -100,6 +100,7 @@ export function useConnectionMutations() {
     void queryClient.invalidateQueries({ queryKey: connectionsKey });
     void queryClient.invalidateQueries({ queryKey: agentModelKey });
     void queryClient.invalidateQueries({ queryKey: ["ai", "models"] });
+    // Removing the connection translation uses deletes its config.
     void queryClient.invalidateQueries({ queryKey: ["translate", "config"] });
   };
   return {

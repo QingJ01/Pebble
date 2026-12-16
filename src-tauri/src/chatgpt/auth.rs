@@ -45,6 +45,8 @@ use crate::commands::model_connections::{
 use crate::commands::network::get_global_proxy_raw;
 use crate::state::AppState;
 use pebble_core::{now_timestamp, PebbleError};
+use pebble_crypto::CryptoService;
+use pebble_store::Store;
 use pebble_translate::TranslateService;
 
 pub const ISSUER: &str = "https://auth.openai.com";
@@ -151,24 +153,65 @@ impl Session {
     }
 }
 
+/// Where the accounts and tokens are kept: the app's encrypted store.
+pub(crate) trait Secrets {
+    fn crypto(&self) -> &CryptoService;
+    fn store(&self) -> &Store;
+}
+
+impl Secrets for AppState {
+    fn crypto(&self) -> &CryptoService {
+        &self.crypto
+    }
+    fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
+/// The same store as `AppState`, owned, for work that has to finish on its
+/// own task (see `access_token`).
+#[derive(Clone)]
+struct Vault {
+    crypto: Arc<CryptoService>,
+    store: Arc<Store>,
+}
+
+impl Vault {
+    fn of(state: &AppState) -> Self {
+        Self {
+            crypto: Arc::clone(&state.crypto),
+            store: Arc::clone(&state.store),
+        }
+    }
+}
+
+impl Secrets for Vault {
+    fn crypto(&self) -> &CryptoService {
+        &self.crypto
+    }
+    fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
 fn load<T: for<'de> Deserialize<'de>>(
-    state: &AppState,
+    state: &impl Secrets,
     key: &str,
 ) -> Result<Option<T>, PebbleError> {
-    Ok(load_secure_user_data(&state.crypto, &state.store, key)?
+    Ok(load_secure_user_data(state.crypto(), state.store(), key)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
-fn save<T: Serialize>(state: &AppState, key: &str, value: &T) -> Result<(), PebbleError> {
+fn save<T: Serialize>(state: &impl Secrets, key: &str, value: &T) -> Result<(), PebbleError> {
     let bytes = serde_json::to_vec(value).map_err(|e| PebbleError::Internal(e.to_string()))?;
-    store_secure_user_data(&state.crypto, &state.store, key, &bytes)
+    store_secure_user_data(state.crypto(), state.store(), key, &bytes)
 }
 
-fn load_profiles(state: &AppState) -> Result<Profiles, PebbleError> {
+fn load_profiles(state: &impl Secrets) -> Result<Profiles, PebbleError> {
     Ok(load(state, PROFILES_KEY)?.unwrap_or_default())
 }
 
-fn save_profiles(state: &AppState, profiles: &Profiles) -> Result<(), PebbleError> {
+fn save_profiles(state: &impl Secrets, profiles: &Profiles) -> Result<(), PebbleError> {
     save(state, PROFILES_KEY, profiles)
 }
 
@@ -176,20 +219,22 @@ fn session_key(client_id: &str) -> String {
     format!("{SESSION_KEY_PREFIX}{client_id}")
 }
 
-fn load_session_of(state: &AppState, client_id: &str) -> Result<Option<Session>, PebbleError> {
+fn load_session_of(state: &impl Secrets, client_id: &str) -> Result<Option<Session>, PebbleError> {
     Ok(load::<Session>(state, &session_key(client_id))?.filter(|s| s.client_id == client_id))
 }
 
-fn save_session(state: &AppState, session: &Session) -> Result<(), PebbleError> {
+fn save_session(state: &impl Secrets, session: &Session) -> Result<(), PebbleError> {
     save(state, &session_key(&session.client_id), session)
 }
 
-fn clear_session_of(state: &AppState, client_id: &str) -> Result<(), PebbleError> {
-    state.store.delete_secure_user_data(&session_key(client_id))
+fn clear_session_of(state: &impl Secrets, client_id: &str) -> Result<(), PebbleError> {
+    state
+        .store()
+        .delete_secure_user_data(&session_key(client_id))
 }
 
 /// The tokens of the account Pebble uses.
-pub(crate) fn load_session(state: &AppState) -> Result<Option<Session>, PebbleError> {
+pub(crate) fn load_session(state: &impl Secrets) -> Result<Option<Session>, PebbleError> {
     match load_profiles(state)?.active {
         Some(client_id) => load_session_of(state, &client_id),
         None => Ok(None),
@@ -228,8 +273,8 @@ pub async fn ack_welcome(state: &AppState) -> Result<(), PebbleError> {
     save_profiles(state, &profiles)
 }
 
-pub(crate) fn http_client(state: &AppState) -> Result<reqwest::Client, ChatGptError> {
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)
+pub(crate) fn http_client(state: &impl Secrets) -> Result<reqwest::Client, ChatGptError> {
+    let proxy = get_global_proxy_raw(state.crypto(), state.store())
         .map_err(|e| ChatGptError::Network(e.to_string()))?;
     TranslateService::http_client_with_proxy(proxy.as_ref())
         .map_err(|e| ChatGptError::Network(e.to_string()))
@@ -595,10 +640,11 @@ fn refresh_is_terminal(code: &str) -> bool {
 
 async fn post_token_form(
     client: &reqwest::Client,
+    token_url: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenResponse, (Option<String>, String)> {
     let response = client
-        .post(TOKEN_URL)
+        .post(token_url)
         .timeout(HTTP_TIMEOUT)
         .form(form)
         .send()
@@ -796,6 +842,7 @@ async fn run_sign_in(
     let client = http_client(state)?;
     let tokens = post_token_form(
         &client,
+        TOKEN_URL,
         &[
             ("grant_type", "authorization_code"),
             ("client_id", &client_id),
@@ -910,9 +957,29 @@ async fn commit_sign_in(
 
 /// A current access token for plan use, refreshed when it is about to
 /// expire.
+///
+/// OpenAI replaces the refresh token on every refresh and the old one stops
+/// working. So the refresh, and saving its result, run on their own task:
+/// a caller that stops waiting (the user pressed Stop) can't drop it
+/// halfway and leave only the old token stored, which would end in another
+/// browser sign-in.
 pub async fn access_token(state: &AppState) -> Result<String, ChatGptError> {
-    let _guard = token_lock().lock().await;
-    let session = load_session(state)?.ok_or(ChatGptError::NotSignedIn)?;
+    current_token(Vault::of(state), TOKEN_URL.to_string()).await
+}
+
+async fn current_token(vault: Vault, token_url: String) -> Result<String, ChatGptError> {
+    tauri::async_runtime::spawn(async move {
+        // Held on that task too: no other refresh can start with the old
+        // token while this one is still out.
+        let _guard = token_lock().lock().await;
+        token_now(&vault, &token_url).await
+    })
+    .await
+    .map_err(|e| ChatGptError::Network(format!("Couldn't renew the ChatGPT sign-in ({e})")))?
+}
+
+async fn token_now(vault: &Vault, token_url: &str) -> Result<String, ChatGptError> {
+    let session = load_session(vault)?.ok_or(ChatGptError::NotSignedIn)?;
     if !session.plan_use() {
         return Err(ChatGptError::PlanNotAllowed);
     }
@@ -923,13 +990,18 @@ pub async fn access_token(state: &AppState) -> Result<String, ChatGptError> {
     if fresh || too_early {
         return Ok(session.access_token);
     }
-    refresh(state, session).await
+    refresh(vault, token_url, session).await
 }
 
-async fn refresh(state: &AppState, session: Session) -> Result<String, ChatGptError> {
+async fn refresh(
+    state: &impl Secrets,
+    token_url: &str,
+    session: Session,
+) -> Result<String, ChatGptError> {
     let client = http_client(state)?;
     let reply = post_token_form(
         &client,
+        token_url,
         &[
             ("grant_type", "refresh_token"),
             ("client_id", &session.client_id),
@@ -1556,10 +1628,101 @@ mod tests {
         assert!(current_attempt().lock().unwrap().is_none());
     }
 
+    /// The form body of one HTTP request.
+    async fn read_body(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    return text[end + 4..].to_string();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_saved_even_when_the_caller_stops_waiting() {
+        use tokio::io::AsyncWriteExt;
+        let _turn = attempt_turn().await;
+        let state = test_state();
+        let mut stale = session("oaiapp_a", "user-a", "a@b.c");
+        stale.expires_at = now_timestamp() - 10;
+        commit_sign_in(&state, &begin_attempt(), stale)
+            .await
+            .unwrap();
+
+        // OpenAI's token endpoint, answering once it is told to.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        let received = Arc::new(tokio::sync::Notify::new());
+        let (answer, answer_now) = tokio::sync::oneshot::channel::<()>();
+        let server = {
+            let received = Arc::clone(&received);
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let body = read_body(&mut stream).await;
+                received.notify_one();
+                answer_now.await.unwrap();
+                let reply = format!(
+                    r#"{{"access_token":"access-new","refresh_token":"refresh-new","expires_in":3600,"scope":"openid {PLAN_SCOPE}"}}"#
+                );
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    reply.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                body
+            })
+        };
+
+        // The user presses Stop while the refresh is out: the caller is dropped.
+        tokio::select! {
+            _ = current_token(Vault::of(&state), url.clone()) => panic!("OpenAI hasn't answered yet"),
+            _ = received.notified() => {}
+        }
+        answer.send(()).unwrap();
+        let body = server.await.unwrap();
+        assert!(body.contains("grant_type=refresh_token"), "{body}");
+        assert!(body.contains("refresh_token=refresh-oaiapp_a"), "{body}");
+
+        // The rotated token is still saved, not lost with the caller.
+        let saved = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let session = load_session(&state).unwrap().unwrap();
+                if session.refresh_token == "refresh-new" {
+                    return session;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refresh finished on its own");
+        assert_eq!(saved.access_token, "access-new");
+        // The next request uses it without refreshing again (the endpoint is gone).
+        assert_eq!(
+            current_token(Vault::of(&state), url).await.unwrap(),
+            "access-new"
+        );
+    }
+
     /// A local revocation endpoint answering each request with the next
     /// status, recording the form bodies.
     async fn revocation_server(statuses: Vec<u16>) -> (String, Arc<Mutex<Vec<String>>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/oauth/revoke", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1567,27 +1730,8 @@ mod tests {
         tokio::spawn(async move {
             for status in statuses {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    let n = stream.read(&mut chunk).await.unwrap();
-                    buf.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&buf).to_string();
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let length = text[..end]
-                            .to_ascii_lowercase()
-                            .lines()
-                            .find_map(|l| {
-                                l.strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap())
-                            })
-                            .unwrap_or(0);
-                        if buf.len() >= end + 4 + length {
-                            log.lock().unwrap().push(text[end + 4..].to_string());
-                            break;
-                        }
-                    }
-                }
+                let body = read_body(&mut stream).await;
+                log.lock().unwrap().push(body);
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                 );

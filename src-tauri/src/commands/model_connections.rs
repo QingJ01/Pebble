@@ -139,7 +139,7 @@ pub fn load_connections(state: &AppState) -> CmdResult<Connections> {
         .map_err(|e| PebbleError::Internal(format!("Unreadable model connections: {e}")))
 }
 
-fn save_connections(state: &AppState, connections: &Connections) -> CmdResult<()> {
+pub(crate) fn save_connections(state: &AppState, connections: &Connections) -> CmdResult<()> {
     let bytes =
         serde_json::to_vec(connections).map_err(|e| PebbleError::Internal(e.to_string()))?;
     store_secure_user_data(&state.crypto, &state.store, CONNECTIONS_KEY, &bytes)
