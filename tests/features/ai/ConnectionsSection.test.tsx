@@ -27,6 +27,7 @@ const chatgpt = {
 };
 
 let view: View;
+let revocationConfirmed: boolean;
 
 function wrap() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -40,6 +41,7 @@ function wrap() {
 describe("Model connections (#156, #155)", () => {
   beforeEach(() => {
     view = { connections: [shared], chatgptWelcomePending: false };
+    revocationConfirmed = true;
     mockInvoke.mockReset();
     mockInvoke.mockImplementation((command, args) => {
       switch (command) {
@@ -48,7 +50,7 @@ describe("Model connections (#156, #155)", () => {
         case "remove_model_connection":
         case "chatgpt_sign_out":
           view = { ...view, connections: view.connections.filter((c) => c.id !== (args as { id?: string })?.id) };
-          return Promise.resolve(null);
+          return Promise.resolve({ revocationConfirmed });
         case "save_model_connection":
           return Promise.resolve({ ...shared, id: "c-new", ...(args as object) });
         case "chatgpt_sign_in":
@@ -113,8 +115,27 @@ describe("Model connections (#156, #155)", () => {
 
     fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
     const confirm = await screen.findByRole("alertdialog");
-    expect(within(confirm).getByText(/revokes its access/)).toBeTruthy();
+    expect(within(confirm).getByText(/asks OpenAI to revoke its access/)).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("remove_model_connection", { id: "chatgpt" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    // OpenAI confirmed: nothing more to do.
+    expect(screen.queryByText(/didn't confirm that Pebble's access was revoked/)).toBeNull();
+  });
+
+  it("says so when OpenAI doesn't confirm revoking Pebble's access", async () => {
+    view = { connections: [shared, chatgpt], chatgptWelcomePending: false };
+    revocationConfirmed = false;
+    wrap();
+    const row = (await screen.findByText("ChatGPT plan · me@example.com")).closest(".settings-list__row") as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
+
+    const notice = await screen.findByText(/signed out of ChatGPT on this computer, but OpenAI didn't confirm/);
+    const box = notice.closest(".settings-notice") as HTMLElement;
+    fireEvent.click(within(box).getByRole("button", { name: "Open ChatGPT settings" }));
+    expect(mockInvoke).toHaveBeenCalledWith("open_external_url", { url: "https://chatgpt.com/settings/usage" });
+    fireEvent.click(within(box).getByRole("button", { name: "Got it" }));
+    expect(screen.queryByText(/OpenAI didn't confirm/)).toBeNull();
   });
 });

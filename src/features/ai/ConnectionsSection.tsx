@@ -15,6 +15,7 @@ import {
   useModelConnections,
   type ConnectionTest,
   type ModelConnection,
+  type RemovedConnection,
 } from "./api";
 import "./ai.css";
 
@@ -35,6 +36,7 @@ export default function ConnectionsSection() {
   const [editing, setEditing] = useState<ModelConnection | "new" | null>(null);
   const [removing, setRemoving] = useState<ModelConnection | null>(null);
   const [tests, setTests] = useState<Record<string, ConnectionTest>>({});
+  const [revocationUnconfirmed, setRevocationUnconfirmed] = useState(false);
   const connections = data?.connections ?? [];
   const services = connections.filter((connection) => connection.kind === "openai_compatible");
   const chatgpt = connections.find((connection) => connection.kind === "chatgpt");
@@ -77,6 +79,25 @@ export default function ConnectionsSection() {
         "Set up each AI service once. The assistant and translation each choose a model from these connections, the same one or different ones.",
       )}
     >
+      {revocationUnconfirmed && (
+        <SettingsNotice tone="warning" role="alert" className="ai-revocation-notice">
+          <p>
+            {t(
+              "aiSettings.revokeUnconfirmed",
+              "Pebble signed out of ChatGPT on this computer, but OpenAI didn't confirm that Pebble's access was revoked. To be sure, disconnect Pebble in your ChatGPT settings.",
+            )}
+          </p>
+          <div className="settings-actions">
+            <Button type="button" size="sm" onClick={() => openExternal(CHATGPT_USAGE_URL)}>
+              {t("aiSettings.openChatgptSettings", "Open ChatGPT settings")}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setRevocationUnconfirmed(false)}>
+              {t("aiSettings.gotIt", "Got it")}
+            </Button>
+          </div>
+        </SettingsNotice>
+      )}
+
       <SettingsList aria-label={t("aiSettings.connectionsTitle", "Model connections")}>
         {services.map(row)}
         {chatgpt && chatgptReady
@@ -98,7 +119,11 @@ export default function ConnectionsSection() {
         </div>
       )}
 
-      <RemoveDialog connection={removing} onClose={() => setRemoving(null)} />
+      <RemoveDialog
+        connection={removing}
+        onClose={() => setRemoving(null)}
+        onRemoved={(result) => setRevocationUnconfirmed(result?.revocationConfirmed === false)}
+      />
       <WelcomeDialog open={!!data?.chatgptWelcomePending} onClose={() => mutations.ackWelcome.mutate()} />
     </SettingsSection>
   );
@@ -351,7 +376,15 @@ function ConnectionForm({ connection, onDone }: { connection: ModelConnection | 
 }
 
 /** Confirm removing a connection, naming the features that stop using it. */
-function RemoveDialog({ connection, onClose }: { connection: ModelConnection | null; onClose: () => void }) {
+function RemoveDialog({
+  connection,
+  onClose,
+  onRemoved,
+}: {
+  connection: ModelConnection | null;
+  onClose: () => void;
+  onRemoved: (result: RemovedConnection | null | undefined) => void;
+}) {
   const { t } = useTranslation();
   const titleId = useId();
   const { remove } = useConnectionMutations();
@@ -376,7 +409,9 @@ function RemoveDialog({ connection, onClose }: { connection: ModelConnection | n
           : t("aiSettings.removeUnused", "Nothing uses this connection.")}
       </p>
       {isChatgpt && (
-        <p className="dialog-message">{t("aiSettings.disconnectSignOut", "Pebble signs out and revokes its access to your ChatGPT account.")}</p>
+        <p className="dialog-message">
+          {t("aiSettings.disconnectSignOut", "Pebble signs out on this computer and asks OpenAI to revoke its access. If OpenAI doesn't confirm it, Pebble tells you.")}
+        </p>
       )}
       {error && <SettingsNotice tone="danger" role="alert">{error}</SettingsNotice>}
       <div className="dialog-actions">
@@ -388,7 +423,13 @@ function RemoveDialog({ connection, onClose }: { connection: ModelConnection | n
           onClick={() => {
             if (!connection) return;
             setError(null);
-            remove.mutate(connection.id, { onSuccess: onClose, onError: (err) => setError(extractErrorMessage(err)) });
+            remove.mutate(connection.id, {
+              onSuccess: (result) => {
+                onRemoved(result);
+                onClose();
+              },
+              onError: (err) => setError(extractErrorMessage(err)),
+            });
           }}
         >
           {isChatgpt ? t("aiSettings.disconnect", "Disconnect") : t("aiSettings.remove", "Remove")}

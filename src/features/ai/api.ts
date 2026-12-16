@@ -35,6 +35,13 @@ export interface ModelOption {
   label: string;
 }
 
+/** What removing a connection did (`commands::model_connections::RemovedConnection`). */
+export interface RemovedConnection {
+  /** False when Pebble signed out of ChatGPT here but OpenAI didn't confirm
+   *  revoking its access: the user should disconnect Pebble in ChatGPT. */
+  revocationConfirmed: boolean;
+}
+
 export interface ConnectionTest {
   ok: boolean;
   latencyMs: number;
@@ -55,7 +62,7 @@ export const saveModelConnection = (input: { id?: string; name: string; endpoint
     apiKey: input.apiKey ?? null,
     clearApiKey: input.clearApiKey ?? null,
   });
-export const removeModelConnection = (id: string) => invoke<void>("remove_model_connection", { id });
+export const removeModelConnection = (id: string) => invoke<RemovedConnection>("remove_model_connection", { id });
 export const listConnectionModels = (id: string) => invoke<ModelOption[]>("list_connection_models", { id });
 export const testModelConnection = (input: { id?: string; endpoint?: string; apiKey?: string }) =>
   invoke<ConnectionTest>("test_model_connection", {
@@ -65,7 +72,7 @@ export const testModelConnection = (input: { id?: string; endpoint?: string; api
   });
 export const chatgptSignIn = (newAccount = false) => invoke<ConnectionsView>("chatgpt_sign_in", { newAccount });
 export const chatgptCancelSignIn = () => invoke<void>("chatgpt_cancel_sign_in");
-export const chatgptSignOut = () => invoke<void>("chatgpt_sign_out");
+export const chatgptSignOut = () => invoke<RemovedConnection>("chatgpt_sign_out");
 export const chatgptAckWelcome = () => invoke<void>("chatgpt_ack_welcome");
 
 export function openExternal(url: string) {

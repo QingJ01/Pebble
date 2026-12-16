@@ -636,14 +636,38 @@ pub async fn save_model_connection(
     Ok(view_of(&connection, &usage(&state)?, None))
 }
 
+/// What removing a connection did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedConnection {
+    /// False when Pebble signed out of ChatGPT on this computer but OpenAI
+    /// didn't confirm revoking its access: the user is asked to disconnect
+    /// Pebble in ChatGPT's settings.
+    pub revocation_confirmed: bool,
+}
+
+impl RemovedConnection {
+    pub fn after(revocation: crate::chatgpt::auth::Revocation) -> Self {
+        Self {
+            revocation_confirmed: revocation != crate::chatgpt::auth::Revocation::Unconfirmed,
+        }
+    }
+}
+
 /// Remove a connection (signing out of ChatGPT for the ChatGPT one). The
 /// features that used it stop; none is switched to another connection.
 #[tauri::command]
-pub async fn remove_model_connection(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    if id == CHATGPT_CONNECTION_ID {
-        crate::chatgpt::auth::sign_out(&state).await?;
-    }
-    remove_connection(&state, &id)
+pub async fn remove_model_connection(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<RemovedConnection> {
+    let revocation = if id == CHATGPT_CONNECTION_ID {
+        crate::chatgpt::auth::sign_out(&state).await?
+    } else {
+        crate::chatgpt::auth::Revocation::NotNeeded
+    };
+    remove_connection(&state, &id)?;
+    Ok(RemovedConnection::after(revocation))
 }
 
 /// A model a connection offers.

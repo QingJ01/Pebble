@@ -97,3 +97,14 @@
 .ai-settings > * + * {
   margin-top: var(--space-7);
 }
+
+.ai-revocation-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.ai-revocation-notice p {
+  margin: 0;
+}
