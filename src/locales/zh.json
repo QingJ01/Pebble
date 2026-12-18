@@ -486,6 +486,7 @@
     "autoCheck": "自动检查更新",
     "autoCheckHint": "Pebble 每天向 GitHub 查询一次是否有新版本，不会自己下载或安装。",
     "updateAvailable": "Pebble {{version}} 已发布",
+    "updateCurrentVersion": "当前版本 {{version}}",
     "links": "链接",
     "sourceCode": "源代码",
     "reportIssue": "反馈问题",

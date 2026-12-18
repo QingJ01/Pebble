@@ -1,7 +1,7 @@
 /**
  * Toast store.
  *
- *   addToast({ message, type, duration?, action?, detail? }) → id
+ *   addToast({ message, type, duration?, action?, detail?, title?, image? }) → id
  *   toastError(err, fallbackKey?)   // localized title + raw detail via describeError
  *   removeToast(id)                 // animated dismiss (exit = 120ms)
  *   pauseToasts() / resumeToasts()  // ToastContainer calls these on hover/focus
@@ -29,6 +29,10 @@ export interface Toast {
   id: string;
   message: string;
   type: ToastType;
+  /** A bold first line; `message` then reads as the line under it. */
+  title?: string;
+  /** A picture in place of the type icon, such as the app icon. */
+  image?: string;
   /** ms; Infinity keeps the toast until dismissed. */
   duration?: number;
   action?: ToastAction;

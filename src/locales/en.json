@@ -488,6 +488,7 @@
     "autoCheck": "Check for updates automatically",
     "autoCheckHint": "Once a day, Pebble asks GitHub whether a new version is out. Nothing is downloaded or installed by itself.",
     "updateAvailable": "Pebble {{version}} is available",
+    "updateCurrentVersion": "You're on {{version}}",
     "links": "Links",
     "sourceCode": "Source code",
     "reportIssue": "Report an issue",

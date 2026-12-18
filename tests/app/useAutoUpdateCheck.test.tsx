@@ -33,7 +33,7 @@ function updateChecks() {
 }
 
 function toasts() {
-  return useToastStore.getState().toasts.map((toast) => toast.message);
+  return useToastStore.getState().toasts.map((toast) => toast.title);
 }
 
 describe("automatic update check", () => {
@@ -82,6 +82,8 @@ describe("automatic update check", () => {
     expect(updateChecks()).toBe(1);
     expect(toasts()).toEqual(["Pebble 0.4.0 is available"]);
     const toast = useToastStore.getState().toasts[0];
+    expect(toast.message).toBe("You're on 0.3.0");
+    expect(toast.image).toBeTruthy();
     toast.action!.onClick();
     expect(mockInvoke).toHaveBeenCalledWith("open_external_url", {
       url: "https://github.com/QingJ01/Pebble/releases/tag/v0.4.0",

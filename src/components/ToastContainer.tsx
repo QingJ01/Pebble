@@ -54,17 +54,26 @@ function ToastItem({ toast }: { toast: Toast }) {
   const [showDetail, setShowDetail] = useState(false);
   const Icon = iconMap[toast.type] ?? Info;
   const isError = toast.type === "error";
+  // A titled toast has two lines (title, then message).
+  const rich = !!toast.title;
 
   return (
     <div
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
       aria-atomic="true"
-      className={`toast toast--${toast.type} ${toast.exiting ? "anim-toast-out" : "anim-toast-in"}`}
+      className={`toast toast--${toast.type}${rich ? " toast--rich" : ""} ${toast.exiting ? "anim-toast-out" : "anim-toast-in"}`}
     >
-      <Icon className="toast__icon" size={16} strokeWidth={toast.type === "success" ? 2.5 : 2} aria-hidden="true" />
+      {toast.image ? (
+        <img className="toast__image" src={toast.image} alt="" draggable={false} />
+      ) : (
+        <span className="toast__icon" aria-hidden="true">
+          <Icon size={14} strokeWidth={toast.type === "success" ? 2.5 : 2.25} />
+        </span>
+      )}
       <div className="toast__body">
-        <span>{toast.message}</span>
+        {rich && <span className="toast__title">{toast.title}</span>}
+        <span className={rich ? "toast__message" : undefined}>{toast.message}</span>
         {toast.count > 1 && (
           <span className="toast__count" aria-label={t("common.repeatedCount", { count: toast.count, defaultValue: "Repeated {{count}} times" })}>
             ×{toast.count}
@@ -88,7 +97,7 @@ function ToastItem({ toast }: { toast: Toast }) {
       <div className="toast__actions">
         {toast.action && (
           <Button
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => {
               toast.action!.onClick();

@@ -2937,16 +2937,19 @@ textarea:focus-visible {
   transition: bottom var(--dur-base) var(--ease-out);
 }
 
+/* Every toast is the same quiet card: the window's overlay surface, a
+   hairline border and a soft shadow. Its kind shows in a small tinted
+   badge, not a colored stripe. */
 .toast {
   --toast-accent: var(--color-text-secondary);
+  --toast-accent-bg: var(--color-fill-selected);
   display: flex;
   align-items: flex-start;
-  gap: var(--space-2);
+  gap: var(--space-3);
   min-width: 280px;
   max-width: 420px;
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
-  border-left: 3px solid var(--toast-accent);
   border-radius: var(--radius-lg);
   background: var(--color-surface-overlay);
   box-shadow: var(--shadow-toast);
@@ -2954,13 +2957,24 @@ textarea:focus-visible {
   font-size: var(--font-base);
   pointer-events: auto;
 }
-.toast--success { --toast-accent: var(--color-success); }
-.toast--error { --toast-accent: var(--color-danger); }
-.toast--warning { --toast-accent: var(--color-warning); }
-.toast--info { --toast-accent: var(--color-info); }
+.toast--success { --toast-accent: var(--color-success); --toast-accent-bg: var(--color-success-bg); }
+.toast--error { --toast-accent: var(--color-danger); --toast-accent-bg: var(--color-danger-bg); }
+.toast--warning { --toast-accent: var(--color-warning); --toast-accent-bg: var(--color-warning-bg); }
+.toast--info { --toast-accent: var(--color-info); --toast-accent-bg: var(--color-info-bg); }
 
-/* Icon and first text line center on the 28px close button. */
-.toast__icon { flex-shrink: 0; margin-top: 6px; color: var(--toast-accent); }
+/* A 24px badge and the first text line center on the 28px buttons. */
+.toast__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: var(--radius-full);
+  background: var(--toast-accent-bg);
+  color: var(--toast-accent);
+}
 .toast__body { flex: 1; min-width: 0; padding-top: var(--space-1); line-height: var(--leading-normal); overflow-wrap: anywhere; }
 .toast__count {
   display: inline-block;
@@ -2985,3 +2999,26 @@ textarea:focus-visible {
   user-select: text;
 }
 .toast__actions { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
+
+/* A titled toast (e.g. a new version): two lines beside a picture. */
+.toast--rich {
+  align-items: center;
+  min-width: 320px;
+  padding-block: var(--space-3);
+}
+.toast__image {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-lg);
+  user-select: none;
+}
+.toast--rich .toast__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 0;
+  line-height: var(--leading-tight);
+}
+.toast__title { font-weight: var(--weight-semibold); color: var(--color-text-primary); }
+.toast__message { font-size: var(--font-sm); color: var(--color-text-secondary); }

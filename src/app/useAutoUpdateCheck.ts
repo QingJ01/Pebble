@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { profileLocalStorage } from "@/lib/profileStorage";
 import { useToastStore } from "@/stores/toast.store";
 import { useUIStore } from "@/stores/ui.store";
-import { checkForUpdate } from "@/features/updates/api";
+import { checkForUpdate, type UpdateInfo } from "@/features/updates/api";
+import appIconUrl from "@/assets/app-icon.png";
 
 /** When the last automatic check got an answer (ms since epoch). */
 export const LAST_UPDATE_CHECK_KEY = "pebble-update-last-check";
@@ -45,12 +46,14 @@ export function useAutoUpdateCheck() {
       timer = setTimeout(() => void run(), delay);
     };
 
-    function announce(version: string, url: string) {
+    function announce({ latest_version: version, current_version: current, release_url: url }: UpdateInfo) {
       const show = () => {
         const t = tRef.current;
         useToastStore.getState().addToast({
           type: "info",
-          message: t("about.updateAvailable", "Pebble {{version}} is available", { version }),
+          image: appIconUrl,
+          title: t("about.updateAvailable", "Pebble {{version}} is available", { version }),
+          message: t("about.updateCurrentVersion", "You're on {{version}}", { version: current }),
           duration: UPDATE_TOAST_MS,
           action: {
             label: t("about.download", "Download"),
@@ -81,7 +84,7 @@ export function useAutoUpdateCheck() {
         profileLocalStorage.setItem(LAST_UPDATE_CHECK_KEY, String(Date.now()));
         if (info.is_newer && profileLocalStorage.getItem(NOTIFIED_UPDATE_KEY) !== info.latest_version) {
           profileLocalStorage.setItem(NOTIFIED_UPDATE_KEY, info.latest_version);
-          announce(info.latest_version, info.release_url);
+          announce(info);
         }
         schedule(UPDATE_CHECK_INTERVAL_MS);
       } catch (error) {
