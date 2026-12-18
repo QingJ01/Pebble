@@ -8,21 +8,20 @@ import CloudSyncTab from "./CloudSyncTab";
 import RulesTab from "./RulesTab";
 import PendingOpsTab from "./PendingOpsTab";
 import ShortcutsTab from "./ShortcutsTab";
-import TranslateTab from "./TranslateTab";
 import PrivacyTab from "./PrivacyTab";
 import AboutTab from "./AboutTab";
 import NotificationsTab from "../notify/NotificationsTab";
-import AssistantSettingsTab from "../agent/AssistantSettingsTab";
+import AiSettingsTab from "../ai/AiSettingsTab";
 import ConnectionsTab from "../connections/ConnectionsTab";
 import MailArchiveView from "../mail-archive/MailArchiveView";
 
-const TAB_IDS = ["accounts", "general", "notifications", "assistant", "connections", "proxy", "appearance", "privacy", "rules", "remoteWrites", "mailArchive", "translation", "shortcuts", "cloudSync", "about"] as const;
+const TAB_IDS = ["accounts", "general", "notifications", "ai", "connections", "proxy", "appearance", "privacy", "rules", "remoteWrites", "mailArchive", "shortcuts", "cloudSync", "about"] as const;
 
 const TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   accounts: "settings.accounts",
   general: "settings.general",
   notifications: "settings.notifications",
-  assistant: "settings.assistant",
+  ai: "settings.ai",
   connections: "settings.connections",
   proxy: "settings.proxy",
   appearance: "settings.appearance",
@@ -30,7 +29,6 @@ const TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   rules: "settings.rules",
   remoteWrites: "settings.remoteWrites",
   mailArchive: "mailArchive.title",
-  translation: "settings.translation",
   shortcuts: "settings.shortcuts",
   cloudSync: "settings.cloudSync",
   about: "settings.about",
@@ -38,7 +36,7 @@ const TAB_LABEL_KEYS: Record<SettingsTab, string> = {
 
 /** Optional one-line description under each tab's page title. */
 const TAB_DESCRIPTION_KEYS: Partial<Record<SettingsTab, string>> = {
-  assistant: "assistantSettings.description",
+  ai: "aiSettings.description",
   cloudSync: "cloudSync.description",
   remoteWrites: "pendingOps.description",
 };
@@ -109,14 +107,13 @@ export default function SettingsView() {
         {activeTab === "accounts" && <AccountsTab />}
         {activeTab === "general" && <GeneralTab />}
         {activeTab === "notifications" && <NotificationsTab />}
-        {activeTab === "assistant" && <AssistantSettingsTab />}
+        {activeTab === "ai" && <AiSettingsTab />}
         {activeTab === "connections" && <ConnectionsTab />}
         {activeTab === "proxy" && <ProxyTab />}
         {activeTab === "appearance" && <AppearanceTab />}
         {activeTab === "rules" && <RulesTab />}
         {activeTab === "remoteWrites" && <PendingOpsTab />}
         {activeTab === "mailArchive" && <MailArchiveView />}
-        {activeTab === "translation" && <TranslateTab />}
         {activeTab === "shortcuts" && <ShortcutsTab />}
         {activeTab === "privacy" && <PrivacyTab />}
         {activeTab === "cloudSync" && <CloudSyncTab />}

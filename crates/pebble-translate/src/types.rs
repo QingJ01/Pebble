@@ -16,18 +16,28 @@ pub enum TranslateProviderConfig {
         text_param: String,
         result_path: String,
     },
+    /// A model on an AI service. Either the service itself (`endpoint` and
+    /// `api_key`, as earlier versions stored it) or one of the app's shared
+    /// model connections (`connection_id`, #156), which the app resolves to
+    /// a service before translating.
     #[serde(rename = "llm")]
     LLM {
+        #[serde(default)]
         endpoint: String,
+        #[serde(default)]
         api_key: String,
         model: String,
+        #[serde(default)]
         mode: LLMMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection_id: Option<String>,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LLMMode {
+    #[default]
     Completions,
     Responses,
 }

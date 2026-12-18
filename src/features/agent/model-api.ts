@@ -4,10 +4,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 /** Mirrors `commands::agent_model::AgentModelView` (no API key, ever). */
 export interface AgentModel {
   configured: boolean;
+  /** The shared model connection it runs on (Settings → AI & Translation). */
+  connectionId: string;
+  connectionName: string;
   endpoint: string;
   model: string;
   hasApiKey: boolean;
   local: boolean;
+  /** It runs on the user's ChatGPT plan. */
+  chatgpt: boolean;
+  /** Automatic work (notification triage, summaries) may use it: never the ChatGPT plan. */
+  background: boolean;
 }
 
 export interface AgentModelTest {
@@ -19,20 +26,13 @@ export interface AgentModelTest {
 export const agentModelKey = ["agent", "model"] as const;
 
 export const getAgentModel = () => invoke<AgentModel>("get_agent_model");
-export const setAgentModel = (input: { endpoint: string; model: string; apiKey?: string; clearApiKey?: boolean }) =>
-  invoke<AgentModel>("set_agent_model", {
-    endpoint: input.endpoint,
-    model: input.model,
-    apiKey: input.apiKey ?? null,
-    clearApiKey: input.clearApiKey ?? null,
-  });
+export const setAgentModel = (input: { connectionId: string; model: string }) =>
+  invoke<AgentModel>("set_agent_model", { connectionId: input.connectionId, model: input.model });
 export const clearAgentModel = () => invoke<void>("clear_agent_model");
-export const importAgentModelFromTranslate = () => invoke<AgentModel | null>("import_agent_model_from_translate");
-export const testAgentModel = (input: { endpoint?: string; model?: string; apiKey?: string }) =>
+export const testAgentModel = (input: { connectionId?: string; model?: string }) =>
   invoke<AgentModelTest>("test_agent_model", {
-    endpoint: input.endpoint ?? null,
+    connectionId: input.connectionId ?? null,
     model: input.model ?? null,
-    apiKey: input.apiKey ?? null,
   });
 
 export function useAgentModel() {
@@ -41,11 +41,13 @@ export function useAgentModel() {
 
 export function useAgentModelMutations() {
   const queryClient = useQueryClient();
-  const refresh = () => queryClient.invalidateQueries({ queryKey: agentModelKey });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: agentModelKey });
+    void queryClient.invalidateQueries({ queryKey: ["ai", "connections"] });
+  };
   return {
     save: useMutation({ mutationFn: setAgentModel, onSettled: refresh }),
     clear: useMutation({ mutationFn: clearAgentModel, onSettled: refresh }),
-    importFromTranslate: useMutation({ mutationFn: importAgentModelFromTranslate, onSettled: refresh }),
     test: useMutation({ mutationFn: testAgentModel }),
   };
 }

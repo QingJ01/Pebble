@@ -127,17 +127,37 @@ pub async fn translate_text(
         .map_err(|e| PebbleError::Translate(format!("Invalid config: {e}")))?;
 
     validate_provider_config(&provider_config)?;
+    run_translation(&state, provider_config, &text, &from_lang, &to_lang).await
+}
 
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-
-    TranslateService::translate_with_proxy(
-        &provider_config,
-        proxy.as_ref(),
-        &text,
-        &from_lang,
-        &to_lang,
-    )
-    .await
+/// Translate with a validated config: a model connection is resolved first
+/// (#156), and the ChatGPT plan runs through `crate::chatgpt` (#155). Only
+/// called for a translation the user asked for.
+async fn run_translation(
+    state: &AppState,
+    provider_config: TranslateProviderConfig,
+    text: &str,
+    from_lang: &str,
+    to_lang: &str,
+) -> std::result::Result<TranslateResult, PebbleError> {
+    match crate::commands::model_connections::resolve_translate_llm(state, provider_config)? {
+        Ok(provider_config) => {
+            let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
+            TranslateService::translate_with_proxy(
+                &provider_config,
+                proxy.as_ref(),
+                text,
+                from_lang,
+                to_lang,
+            )
+            .await
+        }
+        Err(chatgpt_model) => {
+            crate::chatgpt::responses::translate(state, &chatgpt_model, text, from_lang, to_lang)
+                .await
+                .map_err(|e| PebbleError::Translate(e.to_string()))
+        }
+    }
 }
 
 /// Validate a translate config restored from passphrase-encrypted backup
@@ -267,6 +287,8 @@ fn resolve_submitted_config(
 pub async fn get_translate_config(
     state: State<'_, AppState>,
 ) -> std::result::Result<Option<TranslateConfig>, PebbleError> {
+    // An LLM service of an earlier version becomes a shared connection.
+    crate::commands::model_connections::migrate(&state)?;
     let config = state.store.get_translate_config()?;
     // Never hand the decrypted API key to the webview.
     match config {
@@ -287,6 +309,7 @@ pub async fn save_translate_config(
     is_enabled: bool,
 ) -> std::result::Result<(), PebbleError> {
     let provider_config = resolve_submitted_config(&state, &config)?;
+    check_connection_exists(&state, &provider_config)?;
     // The provider type is derived from the validated config itself rather
     // than trusted from the caller.
     let _ = provider_type;
@@ -307,6 +330,30 @@ pub async fn save_translate_config(
     state.store.save_translate_config(&tc)
 }
 
+/// The model connection a translation config names must still exist.
+/// Removing a connection deletes the config that used it (#156), so a form
+/// opened before that can't save it back.
+fn check_connection_exists(
+    state: &AppState,
+    config: &TranslateProviderConfig,
+) -> std::result::Result<(), PebbleError> {
+    if let TranslateProviderConfig::LLM {
+        connection_id: Some(id),
+        ..
+    } = config
+    {
+        if crate::commands::model_connections::load_connections(state)?
+            .get(id)
+            .is_none()
+        {
+            return Err(PebbleError::Validation(
+                "The translation model's connection was removed. Choose another connection.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate URL(s) in a TranslateProviderConfig.
 fn validate_provider_config(
     provider_config: &TranslateProviderConfig,
@@ -314,6 +361,27 @@ fn validate_provider_config(
     match provider_config {
         TranslateProviderConfig::DeepLX { endpoint } => validate_translate_url(endpoint),
         TranslateProviderConfig::GenericApi { endpoint, .. } => validate_translate_url(endpoint),
+        // A shared connection's endpoint was checked when it was saved.
+        TranslateProviderConfig::LLM {
+            connection_id: Some(id),
+            model,
+            ..
+        } => {
+            if id.trim().is_empty() {
+                Err(PebbleError::Validation(
+                    "Choose a connection for the translation model".into(),
+                ))
+            } else if model.trim().is_empty() {
+                Err(PebbleError::Validation(
+                    "Choose a model for translation".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        TranslateProviderConfig::LLM { endpoint, .. } if endpoint.trim().is_empty() => Err(
+            PebbleError::Validation("Choose a connection for the translation model".into()),
+        ),
         TranslateProviderConfig::LLM { endpoint, .. } => validate_translate_url(endpoint),
         TranslateProviderConfig::DeepL { .. } => Ok(()), // uses official API, no custom URL
     }
@@ -357,16 +425,7 @@ pub async fn test_translate_connection(
     // Fills a blank API key from the stored config (same provider/endpoint
     // only) and validates endpoint URLs before making any requests.
     let provider_config = resolve_submitted_config(&state, &config)?;
-
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
-    let result = TranslateService::translate_with_proxy(
-        &provider_config,
-        proxy.as_ref(),
-        "Hello",
-        "en",
-        "zh",
-    )
-    .await?;
+    let result = run_translation(&state, provider_config, "Hello", "en", "zh").await?;
     Ok(result.translated)
 }
 
@@ -551,5 +610,48 @@ mod tests {
         );
         let error = result.unwrap().unwrap_err().to_string();
         assert!(error.contains("Invalid hex"));
+    }
+
+    #[test]
+    fn translation_can_only_be_saved_with_a_connection_that_still_exists() {
+        use crate::commands::model_connections::{
+            load_connections, remove_connection, save_connections, ConnectionKind, ModelConnection,
+        };
+        let (snooze_stop_tx, _snooze_stop_rx) = std::sync::mpsc::channel();
+        let state = AppState::new(
+            Store::open_in_memory().unwrap(),
+            pebble_search::TantivySearch::open_in_memory().unwrap(),
+            pebble_crypto::CryptoService::from_key([61; 32]),
+            snooze_stop_tx,
+            std::env::temp_dir().join("pebble-translate-test"),
+        );
+        let mut connections = load_connections(&state).unwrap();
+        connections.connections.push(ModelConnection {
+            id: "c-1".into(),
+            name: "OpenAI".into(),
+            kind: ConnectionKind::OpenaiCompatible {
+                endpoint: "https://api.openai.com".into(),
+                api_key: "sk-1".into(),
+            },
+        });
+        save_connections(&state, &connections).unwrap();
+        let config = TranslateProviderConfig::LLM {
+            endpoint: String::new(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".into(),
+            mode: Default::default(),
+            connection_id: Some("c-1".into()),
+        };
+        assert!(check_connection_exists(&state, &config).is_ok());
+
+        remove_connection(&state, "c-1").unwrap();
+        let error = check_connection_exists(&state, &config).unwrap_err();
+        assert!(matches!(error, PebbleError::Validation(_)), "{error:?}");
+
+        // Other providers don't name a connection.
+        let deeplx = TranslateProviderConfig::DeepLX {
+            endpoint: "https://deeplx.example".into(),
+        };
+        assert!(check_connection_exists(&state, &deeplx).is_ok());
     }
 }

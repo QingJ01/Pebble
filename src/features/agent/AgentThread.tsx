@@ -15,6 +15,8 @@ import {
 } from "./api";
 import { useOpenMessage, useReplyToMessage } from "./useOpenMessage";
 import { useAgentModel } from "./model-api";
+import ChatGptPlanNote from "@/features/ai/ChatGptPlanNote";
+import { CHATGPT_USAGE_URL, isUsageLimitError, openExternal } from "@/features/ai/api";
 import { useNotifySettings } from "@/features/notify/api";
 import { useAccountsQuery } from "@/hooks/queries";
 import { useMailStore } from "@/stores/mail.store";
@@ -201,7 +203,8 @@ function MailCard({
   const summary = useCardSummary(
     event,
     i18n.language,
-    !!notifySettings?.defaults.cardSummary && !!model?.configured,
+    // Automatic: never on the ChatGPT plan (#155).
+    !!notifySettings?.defaults.cardSummary && !!model?.background,
   );
   const canOpen = !!mail.messageId;
   const body = (
@@ -816,9 +819,12 @@ function ChatAnswer({ entry, question, onRetry }: { entry: ChatEntry; question?:
         <Bubble>
           <p className="agent-error">{t("agent.answerFailed", "I couldn't answer that: {{error}}", { error: entry.error ?? "" })}</p>
         </Bubble>
-        {question && (
+        {(question || isUsageLimitError(entry.error)) && (
           <Chips label={t("agent.quickReplies", "Quick replies")}>
-            <Chip primary onClick={() => onRetry(question.text)}>{t("agent.retry", "Try again")}</Chip>
+            {isUsageLimitError(entry.error) && (
+              <Chip primary onClick={() => openExternal(CHATGPT_USAGE_URL)}>{t("aiSettings.manageUsage", "Manage usage")}</Chip>
+            )}
+            {question && <Chip primary={!isUsageLimitError(entry.error)} onClick={() => onRetry(question.text)}>{t("agent.retry", "Try again")}</Chip>}
           </Chips>
         )}
       </AgentMessage>
@@ -913,7 +919,7 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
             type="button"
             className="agent-chip is-primary"
             onClick={() => {
-              setSettingsTab("assistant");
+              setSettingsTab("ai");
               setActiveView("settings");
             }}
           >
@@ -1006,6 +1012,7 @@ function Composer({ running, onStop, showSuggestions }: { running: string[]; onS
           />
         )}
       </form>
+      {model.chatgpt && <ChatGptPlanNote className="agent-composer__plan" />}
     </div>
   );
 }

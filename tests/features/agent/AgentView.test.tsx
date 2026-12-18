@@ -42,9 +42,9 @@ function wrap(ui: React.ReactNode) {
 
 describe("AgentView", () => {
   let events: AgentEvent[];
-  let model: { configured: boolean; endpoint: string; model: string; hasApiKey: boolean; local: boolean };
+  let model: { configured: boolean; endpoint: string; model: string; hasApiKey: boolean; local: boolean; connectionId: string; connectionName: string; chatgpt: boolean; background: boolean };
   beforeEach(() => {
-    model = { configured: false, endpoint: "", model: "", hasApiKey: false, local: false };
+    model = { configured: false, endpoint: "", model: "", hasApiKey: false, local: false, connectionId: "", connectionName: "", chatgpt: false, background: false };
     events = [
       event({ id: "b", kind: "briefing", messageId: null, createdAt: NOW - 4000, readAt: NOW, payload: {
         importantUnread: 2, awaitingReply: [{ messageId: "m1", accountId: "a1", from: "Ann", subject: "Dinner?" }],
@@ -156,13 +156,13 @@ describe("AgentView", () => {
     useUIStore.setState({ setActiveView, setSettingsTab });
     wrap(<AgentView />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up a model" }));
-    expect(setSettingsTab).toHaveBeenCalledWith("assistant");
+    expect(setSettingsTab).toHaveBeenCalledWith("ai");
     expect(setActiveView).toHaveBeenCalledWith("settings");
     expect(screen.queryByRole("textbox", { name: "Ask Pebble about your mail…" })).toBeNull();
   });
 
   it("shows the composer once a model is set up", async () => {
-    model = { configured: true, endpoint: "http://localhost:11434", model: "qwen2.5", hasApiKey: false, local: true };
+    model = { configured: true, endpoint: "http://localhost:11434", model: "qwen2.5", hasApiKey: false, local: true, connectionId: "c1", connectionName: "Ollama", chatgpt: false, background: true };
     wrap(<AgentView />);
     expect(await screen.findByRole("textbox", { name: "Ask Pebble about your mail…" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Set up a model" })).toBeNull();

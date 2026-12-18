@@ -243,7 +243,6 @@
     "shortcuts": "Shortcuts",
     "rules": "Rules",
     "remoteWrites": "Pending changes",
-    "translation": "Translation",
     "language": "Language",
     "theme": "Theme",
     "themeLight": "Light",
@@ -368,8 +367,8 @@
     "htmlMailDarkAutoDesc": "Darken mail without designed backgrounds; keep the rest on a light card",
     "htmlMailDarkForce": "Always dark",
     "htmlMailDarkForceDesc": "Invert every HTML mail; brand colors may shift",
-    "assistant": "AI assistant",
-    "connections": "Connections"
+    "connections": "Connections",
+    "ai": "AI & Translation"
   },
   "cloudSync": {
     "title": "Settings backup",
@@ -985,7 +984,6 @@
   },
   "translate": {
     "title": "Translation",
-    "engineTitle": "Translation engine",
     "enableTranslation": "Enable translation",
     "provider": "Provider",
     "endpointUrl": "Endpoint URL",
@@ -1011,7 +1009,8 @@
     "savedApiKeyPlaceholder": "Saved — leave blank to keep",
     "targetLanguage": "Target language",
     "providerGenericApi": "Generic API",
-    "providerLlm": "LLM"
+    "providerLlm": "LLM",
+    "sectionDesc": "Only what you choose to translate is sent, when you ask. Translation doesn't need the assistant."
   },
   "selection": {
     "actions": "Selected text actions",
@@ -1212,9 +1211,11 @@
     "aiBulk": "Also check newsletters and automated mail",
     "briefingSummary": "Start the briefing with a short AI summary",
     "briefingSummaryNote": "Sends the senders and subjects in the briefing (codes masked, Gmail left out) to {{endpoint}} once a day.",
-    "briefingSummaryNeedsModel": "Needs an AI model (Settings → AI assistant).",
     "cardSummary": "AI summary of each mail",
-    "cardSummaryNote": "Shows one line on what the mail is about instead of its first lines. Sends the sender, subject and start of the mail to {{endpoint}} (codes masked, Gmail left out)."
+    "cardSummaryNote": "Shows one line on what the mail is about instead of its first lines. Sends the sender, subject and start of the mail to {{endpoint}} (codes masked, Gmail left out).",
+    "needsModel": "Needs an AI model (Settings → AI & Translation).",
+    "chatgptNotAutomatic": "Your ChatGPT plan is only used for what you ask. Automatic summaries need another connection for the assistant (Settings → AI & Translation).",
+    "aiChatgptNotAutomatic": "Your ChatGPT plan is only used for what you ask, never for new mail. Choose another connection for the assistant to use AI help here."
   },
   "agent": {
     "ackStop": "OK, I've stopped following “{{title}}”.",
@@ -1367,13 +1368,7 @@
     "proposalDismiss": "Dismiss"
   },
   "assistantSettings": {
-    "description": "The AI model Pebble uses to answer your questions.",
-    "modelTitle": "Model",
-    "modelDesc": "Any OpenAI-compatible service works, in the cloud or on this computer (Ollama, LM Studio). Pebble's reminders and briefings work without a model; it's needed to ask Pebble questions.",
     "presets": "Presets",
-    "imported": "Copied the model from Translation settings",
-    "nothingToImport": "Translation doesn't use an AI model",
-    "importTranslate": "Use the translation model",
     "endpoint": "Endpoint",
     "model": "Model name",
     "apiKey": "API key",
@@ -1387,7 +1382,11 @@
     "testFailed": "Couldn't reach the model: {{message}}",
     "privacyTitle": "What the model sees",
     "privacyLocal": "This model runs on your computer: your mail stays on this device.",
-    "privacyCloud": "When you ask Pebble something, the mail it needs to answer is sent to this service. Nothing is sent until you ask, and each answer shows which messages were used."
+    "privacyCloud": "When you ask Pebble something, the mail it needs to answer is sent to this service. Nothing is sent until you ask, and each answer shows which messages were used.",
+    "title": "AI assistant",
+    "modelDescShared": "The model Pebble uses to answer your questions. Reminders and briefings work without one.",
+    "chatgptNoBackground": "Automatic help (notification triage and summaries) doesn't use your ChatGPT plan; it needs another connection.",
+    "privacyChatgpt": "When you ask Pebble something, the mail it needs to answer is sent to OpenAI under your ChatGPT plan, and OpenAI doesn't store the request for Pebble. Nothing is sent until you ask, and each answer shows which messages were used."
   },
   "connections": {
     "levelNone": "Not allowed",
@@ -1453,5 +1452,49 @@
     "toolOpenItems": "Open items",
     "toolFollowUp": "Follow up",
     "toolProposalStatus": "Draft status"
+  },
+  "aiSettings": {
+    "description": "Connect AI services once, then choose the model translation and the assistant each use.",
+    "connectionsTitle": "Model connections",
+    "connectionsDesc": "Set up each AI service once. The assistant and translation each choose a model from these connections, the same one or different ones.",
+    "addService": "Add an API service",
+    "serviceForm": "AI service",
+    "name": "Name",
+    "namePlaceholder": "Shown when choosing a connection",
+    "connection": "Connection",
+    "chooseConnection": "Choose a connection",
+    "model": "Model",
+    "loadingModels": "Loading models…",
+    "addConnectionFirst": "Add a model connection above first.",
+    "usedByAssistant": "Assistant",
+    "usedByTranslate": "Translation",
+    "listJoin": " and ",
+    "local": "On this computer",
+    "test": "Test",
+    "edit": "Edit",
+    "remove": "Remove",
+    "disconnect": "Disconnect",
+    "testOk": "Connected · {{ms}} ms",
+    "testFailed": "Couldn't connect: {{message}}",
+    "removeTitle": "Remove {{name}}?",
+    "disconnectTitle": "Disconnect ChatGPT?",
+    "removeAffects": "{{features}} use this connection and will stop until you choose another one. Pebble won't switch to another service by itself.",
+    "removeUnused": "Nothing uses this connection.",
+    "disconnectSignOut": "Pebble signs out on this computer and asks OpenAI to revoke its access. If OpenAI doesn't confirm it, Pebble tells you.",
+    "revokeUnconfirmed": "Pebble signed out of ChatGPT on this computer, but OpenAI didn't confirm that Pebble's access was revoked. To be sure, disconnect Pebble in your ChatGPT settings.",
+    "openChatgptSettings": "Open ChatGPT settings",
+    "chatgptRowDesc": "Use your Plus or Pro plan instead of an API key. Only used for what you ask.",
+    "chatgptNeedsPlanUse": "You're signed in, but Pebble isn't allowed to use your plan. Sign in again and allow it.",
+    "chatgptWaiting": "Finish signing in in your browser…",
+    "continueWithChatgpt": "Continue with ChatGPT",
+    "useAnotherAccount": "Use another account",
+    "chatgptPlanName": "ChatGPT plan",
+    "chatgptAccount": "ChatGPT plan · {{email}}",
+    "chatgptSignedOut": "Signed out",
+    "usingPlan": "Using ChatGPT plan",
+    "manageUsage": "Manage usage",
+    "welcomeTitle": "You're using your ChatGPT plan",
+    "welcomeBody": "Questions you ask the assistant and translations you ask for count toward your ChatGPT plan's usage limits. Pebble never uses your plan for automatic work. You can see your usage and set limits in ChatGPT.",
+    "gotIt": "Got it"
   }
 }

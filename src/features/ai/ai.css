@@ -1,0 +1,110 @@
+/* Settings → AI & Translation (#155, #156). */
+
+.ai-connection .settings-list__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.ai-connection__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-secondary);
+}
+
+.ai-connection__waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ai-spin { animation: spin 0.9s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-spin { animation: none; }
+}
+
+.ai-connection__endpoint {
+  overflow-wrap: anywhere;
+}
+
+.ai-connection__uses {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.ai-connection .ai-result,
+.ai-connection .chatgpt-plan-note {
+  margin-top: var(--space-1);
+}
+
+/* One-line test or sign-in result under a row or the service form. */
+.ai-result {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-sm);
+  line-height: var(--leading-normal);
+}
+
+.ai-result svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ai-result.is-ok { color: var(--color-success); }
+
+.ai-result.is-error {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.ai-connection-form {
+  margin-top: var(--space-3);
+}
+
+.chatgpt-plan-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-sm);
+  color: var(--color-text-secondary);
+}
+
+
+.assistant-hint {
+  margin: 0;
+  font-size: var(--font-sm);
+  color: var(--color-text-secondary);
+}
+
+.agent-composer__plan {
+  padding: var(--space-1) var(--space-1) 0;
+}
+
+/* The tab stacks three groups that each render their own sections; keep
+   the 32px rhythm `.settings-section + .settings-section` gives elsewhere. */
+.ai-settings > * + * {
+  margin-top: var(--space-7);
+}
+
+.ai-revocation-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.ai-revocation-notice p {
+  margin: 0;
+}

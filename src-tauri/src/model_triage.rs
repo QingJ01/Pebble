@@ -30,14 +30,11 @@ use pebble_store::Store;
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{info, warn};
 
-use crate::agent::llm::{ChatMessage, OpenAiCompatible};
-use crate::commands::agent_model::{chat_completions_url, load_config};
+use crate::agent::llm::ChatMessage;
 use crate::commands::indexing::{send_planned_notifications, NotifyItem};
-use crate::commands::network::get_global_proxy_raw;
 use crate::events;
 use crate::smart_notify::{local_minute_of_day, tier_code, NotifyPrefsRecord, Triaged};
 use crate::state::AppState;
-use pebble_translate::TranslateService;
 
 /// How long a batch may wait for the model.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -211,20 +208,9 @@ async fn ask_model(
     if candidates.len() > MAX_BATCH {
         return Err(format!("{} messages at once", candidates.len()));
     }
-    let config = load_config(state)
-        .map_err(|e| e.to_string())?
-        .filter(|c| !c.endpoint.is_empty() && !c.model.is_empty())
-        .ok_or("no model set up")?;
-    let url = chat_completions_url(&config.endpoint).map_err(|e| e.to_string())?;
-    let proxy = get_global_proxy_raw(&state.crypto, &state.store).map_err(|e| e.to_string())?;
-    let client =
-        TranslateService::http_client_with_proxy(proxy.as_ref()).map_err(|e| e.to_string())?;
-    let llm = OpenAiCompatible {
-        client,
-        url,
-        model: config.model,
-        api_key: config.api_key,
-    };
+    // Never the ChatGPT plan: it only answers what the user asks (#155).
+    let llm = crate::commands::model_connections::background_model(state)
+        .ok_or("no model for automatic work set up")?;
     let items = triage_items(candidates);
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let now_local = chrono::Local::now()

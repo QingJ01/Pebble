@@ -661,6 +661,8 @@
   flex-direction: column;
   gap: var(--space-3);
 }
+/* The form's gap already spaces its fields. */
+.assistant-form > .field + .field { margin-top: 0; }
 
 .assistant-test {
   display: flex;
