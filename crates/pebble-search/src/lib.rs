@@ -2,6 +2,7 @@ pub mod schema;
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use pebble_core::traits::SearchHit;
 use pebble_core::{Message, PebbleError, Result};
@@ -63,6 +64,58 @@ fn make_snippet(doc: &TantivyDocument, field: tantivy::schema::Field) -> String 
     } else {
         body.to_string()
     }
+}
+
+/// Waits before each new try of a commit that hit a locked file.
+const COMMIT_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(20),
+    Duration::from_millis(60),
+    Duration::from_millis(150),
+    Duration::from_millis(400),
+];
+
+/// Every commit replaces `meta.json`. Windows refuses that while another
+/// program has the file open (antivirus, Windows Search, backup and sync
+/// tools all open the files a commit writes), and the commit fails with
+/// "Access is denied" (os error 5) or a sharing violation (32, 33). Such a
+/// lock lasts milliseconds, so the commit is worth trying again.
+fn is_transient_file_lock(error: &tantivy::TantivyError) -> bool {
+    let tantivy::TantivyError::IoError(io) = error else {
+        return false;
+    };
+    io.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(io.raw_os_error(), Some(32 | 33)))
+}
+
+/// Run `op`, trying again after each of `delays` while it fails on a
+/// transient file lock.
+///
+/// Retrying a commit is safe: a failed meta write leaves the writer usable,
+/// and the next commit writes a meta that covers everything committed so far.
+fn retry_on_file_lock<T>(
+    mut op: impl FnMut() -> tantivy::Result<T>,
+    delays: &[Duration],
+    mut wait: impl FnMut(Duration),
+) -> tantivy::Result<T> {
+    let mut delays = delays.iter();
+    loop {
+        match op() {
+            Err(error) if is_transient_file_lock(&error) => {
+                let Some(&delay) = delays.next() else {
+                    return Err(error);
+                };
+                tracing::warn!(
+                    "Search index commit hit a locked file, retrying in {delay:?}: {error}"
+                );
+                wait(delay);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn commit_writer(writer: &mut IndexWriter) -> tantivy::Result<tantivy::Opstamp> {
+    retry_on_file_lock(|| writer.commit(), &COMMIT_RETRY_DELAYS, std::thread::sleep)
 }
 
 /// The latest date a search bound may use: tantivy keeps dates as
@@ -283,8 +336,7 @@ impl TantivySearch {
             .lock()
             .map_err(|e| PebbleError::Internal(format!("Lock poisoned: {e}")))?;
 
-        writer
-            .commit()
+        commit_writer(&mut writer)
             .map_err(|e| PebbleError::Internal(format!("Failed to commit: {e}")))?;
 
         // Force the cached reader to pick up the newly committed segments immediately
@@ -311,8 +363,7 @@ impl TantivySearch {
             .lock()
             .map_err(|e| PebbleError::Internal(format!("Lock poisoned: {e}")))?;
         writer.delete_term(Term::from_field_text(self.schema.account_id, account_id));
-        writer
-            .commit()
+        commit_writer(&mut writer)
             .map_err(|e| PebbleError::Internal(format!("Failed to commit: {e}")))?;
         drop(writer);
         self.reader
@@ -534,8 +585,7 @@ impl TantivySearch {
             .delete_all_documents()
             .map_err(|e| PebbleError::Internal(format!("Failed to delete documents: {e}")))?;
 
-        writer
-            .commit()
+        commit_writer(&mut writer)
             .map_err(|e| PebbleError::Internal(format!("Failed to commit after clear: {e}")))?;
 
         drop(writer); // release lock before reloading reader
@@ -632,6 +682,71 @@ mod tests {
     use super::*;
     use pebble_core::EmailAddress;
     use std::time::Duration;
+
+    fn locked_file_error() -> tantivy::TantivyError {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Access is denied. (os error 5)",
+        )
+        .into()
+    }
+
+    #[test]
+    fn commit_is_retried_while_a_file_is_locked() {
+        let mut attempts = 0;
+        let mut waits = Vec::new();
+        let result = retry_on_file_lock(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(locked_file_error())
+                } else {
+                    Ok(7)
+                }
+            },
+            &COMMIT_RETRY_DELAYS,
+            |delay| waits.push(delay),
+        );
+
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(attempts, 3);
+        assert_eq!(waits, COMMIT_RETRY_DELAYS[..2]);
+    }
+
+    #[test]
+    fn commit_gives_up_once_the_retries_run_out() {
+        let mut attempts = 0;
+        let result: tantivy::Result<()> = retry_on_file_lock(
+            || {
+                attempts += 1;
+                Err(locked_file_error())
+            },
+            &COMMIT_RETRY_DELAYS,
+            |_| {},
+        );
+
+        assert!(is_transient_file_lock(&result.unwrap_err()));
+        assert_eq!(attempts, COMMIT_RETRY_DELAYS.len() + 1);
+    }
+
+    #[test]
+    fn other_commit_errors_are_not_retried() {
+        let mut attempts = 0;
+        let result: tantivy::Result<()> = retry_on_file_lock(
+            || {
+                attempts += 1;
+                Err(
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "index directory is gone")
+                        .into(),
+                )
+            },
+            &COMMIT_RETRY_DELAYS,
+            |_| panic!("only a locked file is worth retrying"),
+        );
+
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
 
     fn remove_test_index_dir(path: &Path) {
         let mut last_error = None;

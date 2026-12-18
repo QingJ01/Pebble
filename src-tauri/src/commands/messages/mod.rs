@@ -171,6 +171,37 @@ pub(crate) fn refresh_search_documents(
     Ok(())
 }
 
+// Search upkeep after a mail change that is already saved. The change stands
+// whether or not the index takes it: reporting it as failed would be false
+// and, for a move, would queue a retry of something already done. A failure
+// is logged; the `search_pending` markers written first stay behind, so
+// startup recovery finishes the job.
+
+/// [`refresh_search_documents`] for a change that is already saved.
+pub(crate) fn refresh_search_documents_after_change(state: &AppState, message_ids: &[String]) {
+    if let Err(error) = refresh_search_documents(state, message_ids) {
+        tracing::warn!(
+            "Search index not refreshed for {} message(s), left for recovery: {error}",
+            message_ids.len()
+        );
+    }
+}
+
+/// [`refresh_search_document`] for a change that is already saved.
+pub(crate) fn refresh_search_document_after_change(state: &AppState, message_id: &str) {
+    refresh_search_documents_after_change(state, &[message_id.to_string()]);
+}
+
+/// [`remove_search_documents`] for messages that are already deleted.
+pub(crate) fn remove_search_documents_after_change(state: &AppState, message_ids: &[String]) {
+    if let Err(error) = remove_search_documents(state, message_ids) {
+        tracing::warn!(
+            "{} deleted message(s) not removed from search, left for recovery: {error}",
+            message_ids.len()
+        );
+    }
+}
+
 /// Extract the IMAP config for an account (without connecting). Takes
 /// `&Store`/`&CryptoService` rather than `&AppState` so it's callable from
 /// inside `spawn_blocking` closures that only hold cloned `Arc`s.

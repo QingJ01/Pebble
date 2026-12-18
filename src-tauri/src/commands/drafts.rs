@@ -517,7 +517,7 @@ pub(crate) fn delete_local_only_draft(
         return Ok(false);
     }
     delete_local_draft(state, &message.id)?;
-    super::messages::remove_search_documents(state, std::slice::from_ref(&message.id))?;
+    super::messages::remove_search_documents_after_change(state, std::slice::from_ref(&message.id));
     Ok(true)
 }
 

@@ -8,8 +8,9 @@ use super::provider_dispatch::{
     remote_ids_are_folder_scoped,
 };
 use super::{
-    apply_remote_or_queue, find_folder_by_role, find_message_folder, refresh_search_document,
-    remove_search_documents, RemoteMutationOutcome, RemoteSession,
+    apply_remote_or_queue, find_folder_by_role, find_message_folder,
+    refresh_search_document_after_change, remove_search_documents_after_change,
+    RemoteMutationOutcome, RemoteSession,
 };
 use pebble_store::pending_ops::MailOp;
 
@@ -29,15 +30,6 @@ fn resolve_message_context(
         .map(|account| account.provider)
         .ok_or_else(|| PebbleError::Internal(format!("Account not found: {}", msg.account_id)))?;
     Ok((msg, provider_type))
-}
-
-fn finalize_permanent_local_delete(
-    state: &AppState,
-    message_id: &str,
-) -> std::result::Result<(), PebbleError> {
-    let ids = [message_id.to_string()];
-    state.store.hard_delete_messages(&ids)?;
-    remove_search_documents(state, &ids)
 }
 
 fn is_local_folder(folder: &pebble_core::Folder) -> bool {
@@ -64,7 +56,7 @@ pub async fn archive_message(
         apply_remote_or_queue(&state, &msg, &provider_type, op, local_only).await?;
 
         state.store.move_message_to_folder(&message_id, &inbox.id)?;
-        refresh_search_document(&state, &message_id)?;
+        refresh_search_document_after_change(&state, &message_id);
         return Ok("unarchived".to_string());
     }
 
@@ -78,7 +70,7 @@ pub async fn archive_message(
             state
                 .store
                 .move_message_to_folder(&message_id, &archive_folder.id)?;
-            refresh_search_document(&state, &message_id)?;
+            refresh_search_document_after_change(&state, &message_id);
             Ok("archived".to_string())
         }
         Err(_) => {
@@ -92,7 +84,7 @@ pub async fn archive_message(
                 message_id
             );
             state.store.soft_delete_message(&message_id)?;
-            refresh_search_document(&state, &message_id)?;
+            refresh_search_document_after_change(&state, &message_id);
             Ok("archived".to_string())
         }
     }
@@ -125,20 +117,20 @@ pub async fn delete_message(
         state
             .store
             .hard_delete_messages(std::slice::from_ref(&message_id))?;
-        remove_search_documents(&state, std::slice::from_ref(&message_id))?;
+        remove_search_documents_after_change(&state, std::slice::from_ref(&message_id));
     } else if let Some(trash_folder) = trash_folder {
         if trash_folder.id != source_folder.id {
             state
                 .store
                 .move_message_to_folder(&message_id, &trash_folder.id)?;
-            refresh_search_document(&state, &message_id)?;
+            refresh_search_document_after_change(&state, &message_id);
         } else {
             state.store.soft_delete_message(&message_id)?;
-            refresh_search_document(&state, &message_id)?;
+            refresh_search_document_after_change(&state, &message_id);
         }
     } else {
         state.store.soft_delete_message(&message_id)?;
-        refresh_search_document(&state, &message_id)?;
+        refresh_search_document_after_change(&state, &message_id);
     }
     Ok(())
 }
@@ -162,7 +154,7 @@ pub async fn restore_message(
     apply_remote_or_queue(&state, &msg, &provider_type, op, local_only).await?;
 
     state.store.move_message_to_folder(&message_id, &inbox.id)?;
-    refresh_search_document(&state, &message_id)?;
+    refresh_search_document_after_change(&state, &message_id);
     info!("Restored message {} to inbox", message_id);
     Ok(())
 }
@@ -196,7 +188,7 @@ pub async fn move_to_folder(
     state
         .store
         .move_message_to_folder(&message_id, &target_folder_id)?;
-    refresh_search_document(&state, &message_id)?;
+    refresh_search_document_after_change(&state, &message_id);
     info!(
         "Moved message {} to folder {} ({})",
         message_id, target_folder.name, target_folder_id
@@ -216,7 +208,10 @@ pub async fn empty_trash(
         .map(|account| account.provider)
         .ok_or_else(|| PebbleError::Internal(format!("Account not found: {account_id}")))?;
 
-    let mut total_deleted: u32 = 0;
+    // Messages gone from the device. The search index drops them all at the
+    // end with one commit: a commit per message made a large trash slow and,
+    // on Windows, nearly certain to hit a file locked by a virus scanner.
+    let mut deleted_ids: Vec<String> = Vec::new();
     const PAGE_SIZE: u32 = 500;
 
     // Materialize a stable command-start snapshot before the first remote
@@ -228,13 +223,13 @@ pub async fn empty_trash(
             .list_messages_by_folder(&trash.id, limit, offset)
     })?;
 
-    if is_local_folder(&trash) {
+    let result = if is_local_folder(&trash) {
         let ids: Vec<String> = messages.iter().map(|message| message.id.clone()).collect();
         if !ids.is_empty() {
             state.store.hard_delete_messages(&ids)?;
-            remove_search_documents(&state, &ids)?;
-            total_deleted = ids.len() as u32;
+            deleted_ids = ids;
         }
+        Ok(())
     } else {
         let session = RemoteSession::open(&state, &account_id, &provider_type).await;
         let result = async {
@@ -247,8 +242,10 @@ pub async fn empty_trash(
                 let applied = session.apply(&state, msg, op).await?;
                 match applied.outcome {
                     RemoteMutationOutcome::Applied | RemoteMutationOutcome::LocalOnly => {
-                        finalize_permanent_local_delete(&state, &msg.id)?;
-                        total_deleted += 1;
+                        state
+                            .store
+                            .hard_delete_messages(std::slice::from_ref(&msg.id))?;
+                        deleted_ids.push(msg.id.clone());
                     }
                     RemoteMutationOutcome::Queued | RemoteMutationOutcome::QueuedLocalCommit => {
                         // Offline: every message is queued. A failing server
@@ -268,14 +265,17 @@ pub async fn empty_trash(
         }
         .await;
         session.close().await;
-        result?;
-    }
+        result
+    };
+    // Messages deleted before a failure are gone either way.
+    remove_search_documents_after_change(&state, &deleted_ids);
+    result?;
 
     info!(
         "Emptied trash: {} messages permanently deleted",
-        total_deleted
+        deleted_ids.len()
     );
-    Ok(total_deleted)
+    Ok(deleted_ids.len() as u32)
 }
 
 fn collect_paginated<T>(

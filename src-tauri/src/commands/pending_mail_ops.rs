@@ -14,8 +14,8 @@ use tracing::{debug, warn};
 
 use super::compose::{self, LocalOutgoingState};
 use super::messages::{
-    connect_remote, execute_mail_op, refresh_search_document, refresh_search_documents,
-    remove_search_documents,
+    connect_remote, execute_mail_op, refresh_search_document_after_change,
+    refresh_search_documents, remove_search_documents_after_change,
 };
 
 const WORKER_INTERVAL_SECS: u64 = 30;
@@ -366,7 +366,7 @@ async fn replay_pending_mail_op(
     }
 
     apply_pending_local_commit(&state.store, op)?;
-    refresh_after_pending_commit(state, op)?;
+    refresh_after_pending_commit(state, op);
     Ok(())
 }
 
@@ -504,14 +504,12 @@ fn apply_pending_local_commit(
     Ok(())
 }
 
-fn refresh_after_pending_commit(
-    state: &AppState,
-    op: &PendingMailOp,
-) -> std::result::Result<(), PebbleError> {
+/// The op is already applied and saved; the index catches up best-effort.
+fn refresh_after_pending_commit(state: &AppState, op: &PendingMailOp) {
     if op.op_type == "delete_permanent" {
-        remove_search_documents(state, std::slice::from_ref(&op.message_id))
+        remove_search_documents_after_change(state, std::slice::from_ref(&op.message_id));
     } else {
-        refresh_search_document(state, &op.message_id)
+        refresh_search_document_after_change(state, &op.message_id);
     }
 }
 

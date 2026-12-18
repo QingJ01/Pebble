@@ -1,5 +1,5 @@
 //! Server-first folder edits and durable, account-scoped Move To operations.
-use super::messages::{connect_imap, connect_remote, refresh_search_document};
+use super::messages::{connect_imap, connect_remote, refresh_search_documents_after_change};
 use crate::state::AppState;
 use pebble_core::traits::{
     CreateFolderRequest, LabelDelta, MoveRequest, RemoteFolderRef, RemoteIdUpdate,
@@ -623,6 +623,7 @@ async fn move_messages_inner(
             }),
         }
     }
+    refresh_search_documents_after_change(state, &result.moved_ids);
     Ok(result)
 }
 
@@ -749,7 +750,8 @@ pub async fn replay_managed_move(
                 .move_message_to_folder_with_remote_id(&message.id, &target.id, &id)?,
         }
     }
-    refresh_search_document(state, &message.id)
+    // The search index is left to the caller, so a batch saves it once.
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1081,6 +1083,45 @@ mod tests {
         )
         .await
         .is_err());
+    }
+    #[tokio::test]
+    async fn batch_move_updates_the_search_index_for_moved_messages() {
+        let state = state(ProviderType::Pop3);
+        seed(&state);
+        let result = move_messages_inner(
+            &state,
+            "a",
+            vec!["moving".into()],
+            Some("source".into()),
+            "target".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.moved_ids, vec!["moving"]);
+
+        let indexed_in = |folder: &str| {
+            state
+                .search
+                .advanced_search(pebble_search::AdvancedSearchParams {
+                    text: None,
+                    from: None,
+                    to: None,
+                    subject: None,
+                    date_from: None,
+                    date_to: None,
+                    has_attachment: None,
+                    folder_id: Some(folder),
+                    account_ids: &[],
+                    limit: 10,
+                })
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.message_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indexed_in("target"), vec!["moving"]);
+        assert!(indexed_in("source").is_empty());
+        assert!(state.store.list_search_pending().unwrap().is_empty());
     }
     #[tokio::test]
     async fn root_create_uses_empty_quoted_namespace_and_modified_utf7() {
