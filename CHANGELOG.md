@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
+### Added
+
+- Settings has one AI & Translation tab. Each AI service is set up once as a model connection, and the assistant and LLM translation each pick a connection and a model. Your current assistant and translation settings become connections on first start, without entering keys again. Removing a connection names the features that use it; they stop rather than switch to another, possibly paid, service. DeepL, DeepLX and generic API translation are unchanged (#156, #157).
+- Continue with ChatGPT: sign in with your ChatGPT Plus or Pro account in the browser, and the assistant's chat and translation can run on your plan. The plan is used only for what you ask, such as a chat question or clicking Translate. Notification help, the daily briefing, mail summaries and MCP never use it, and nothing falls back to a paid API. The sign-in stays in Pebble's encrypted storage on this computer and is never put in backups. Disconnecting signs out (#155, #157).
+- Pebble checks GitHub for a new release once a day, the first time a minute after start-up, and shows a notice with a Download button once for each new version. If Pebble is in the tray, the notice waits until you open the window. Nothing is downloaded or installed by itself. It's on by default; turn off Check for updates automatically under Settings → About.
+
+### Changed
+
+- Sync now runs a full sync of every folder: new mail, read state, stars and deletions (#120).
+- Notices (toasts) share one quieter card style. The update notice shows the new version and the one you're on.
+
+### Fixed
+
+- Mail read or starred in another client, such as webmail, shows that way in Pebble within a minute on servers that support CONDSTORE, and right away when you switch to Pebble's window or press Sync now. Before, it could take 15 minutes (#120).
+- Emptying Trash and deleting or moving many messages at once no longer fail on Windows with "Access is denied (os error 5)" when another program, such as antivirus, Windows Search or a sync tool, has Pebble's search index open (#154).
+- When an account's saved password can't be decrypted on this device (after moving to another computer or Windows user, or reinstalling the system), Pebble says so instead of "Decryption failed: aead::Error". Edit account can now fix it: enter the password and both servers with their ports. Before, the only way out was deleting the account and its local mail. Security follows the usual one for the port (SSL/TLS on 993 and 465, STARTTLS on 143 and 587) unless you choose another (#137).
+- The Test Connection result shows under the account it was run for, not under the last account (#137).
+- Check for updates in About uses the global proxy, gives up after 15 seconds, and no longer reports the installed version as new.
+- LLM translation endpoints that end in `/v1` no longer get `/v1/v1` (#157).
+- Search results fill the width when no message is open.
+
+### Upgrade notes
+
+- No database migration. On first start, the assistant's and translation's model settings become model connections. If you go back to 0.3.0, set up the assistant's model and LLM translation again there, and note that 0.3.0 can't restore a backup made with 0.3.1 that includes LLM translation.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
@@ -487,7 +514,8 @@ This release includes:
 - Windows installers are not code-signed yet, so Windows SmartScreen may show a warning.
 - Outlook support is still experimental and depends on Microsoft Graph permissions configured by the user.
 
-[Unreleased]: https://github.com/QingJ01/Pebble/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/QingJ01/Pebble/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/QingJ01/Pebble/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/QingJ01/Pebble/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/QingJ01/Pebble/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/QingJ01/Pebble/compare/v0.1.6...v0.2.0
