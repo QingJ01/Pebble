@@ -1,3 +1,7 @@
+/// A flag change to apply locally: `(message_id, is_read, is_starred)`,
+/// `None` where that flag already matches.
+pub type FlagChange = (String, Option<bool>, Option<bool>);
+
 /// Compute flag differences between local and remote state.
 ///
 /// local: Vec of (message_id, remote_id, is_read, is_starred, updated_at)
@@ -11,30 +15,46 @@
 pub fn compute_flag_diff(
     local: &[(String, String, bool, bool, i64)],
     remote: &[(u32, bool, bool)],
-) -> Vec<(String, Option<bool>, Option<bool>)> {
+) -> Vec<FlagChange> {
+    flag_diff_deferring_recent(local, remote, pebble_core::now_timestamp()).0
+}
+
+/// [`compute_flag_diff`] at `now`, also counting the messages it left alone
+/// for being modified in the last 60 seconds although the server shows other
+/// flags. A caller must not record those as applied: with CONDSTORE the next
+/// pass only asks for changes after the recorded MODSEQ, so a message read
+/// elsewhere right after it arrived would never show as read (#120).
+pub fn flag_diff_deferring_recent(
+    local: &[(String, String, bool, bool, i64)],
+    remote: &[(u32, bool, bool)],
+    now: i64,
+) -> (Vec<FlagChange>, usize) {
     use std::collections::HashMap;
 
-    let now = pebble_core::now_timestamp();
     let remote_map: HashMap<u32, (bool, bool)> = remote
         .iter()
         .map(|&(uid, read, starred)| (uid, (read, starred)))
         .collect();
 
     let mut changes = Vec::new();
+    let mut deferred = 0;
 
     for (msg_id, remote_id, local_read, local_starred, updated_at) in local {
-        // Skip messages modified in the last 60 seconds to avoid overwriting
-        // pending local flag changes (fire-and-forget writeback race)
-        if now - updated_at < 60 {
-            continue;
-        }
-
         let uid: u32 = match remote_id.parse() {
             Ok(u) => u,
             Err(_) => continue,
         };
 
         if let Some(&(remote_read, remote_starred)) = remote_map.get(&uid) {
+            // Skip messages modified in the last 60 seconds to avoid
+            // overwriting pending local flag changes (fire-and-forget
+            // writeback race); a later pass applies them.
+            if now - updated_at < 60 {
+                if *local_read != remote_read || *local_starred != remote_starred {
+                    deferred += 1;
+                }
+                continue;
+            }
             let read_change = if *local_read != remote_read {
                 Some(remote_read)
             } else {
@@ -51,7 +71,7 @@ pub fn compute_flag_diff(
         }
     }
 
-    changes
+    (changes, deferred)
 }
 
 /// Detect messages that exist locally but have been deleted on the server.
@@ -89,6 +109,27 @@ pub fn can_skip_reconcile(stored_modseq: u64, server_modseq: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_modified_messages_that_differ_are_counted_as_deferred() {
+        let now = 10_000;
+        let local = vec![
+            // Stored a moment ago; read on the server since.
+            ("fresh".to_string(), "1".to_string(), false, false, now - 5),
+            // Stored a moment ago; same flags on the server.
+            ("same".to_string(), "2".to_string(), false, false, now - 5),
+            ("old".to_string(), "3".to_string(), false, false, now - 3600),
+        ];
+        let remote = vec![(1, true, false), (2, false, false), (3, true, false)];
+
+        let (changes, deferred) = flag_diff_deferring_recent(&local, &remote, now);
+
+        assert_eq!(changes, vec![("old".to_string(), Some(true), None)]);
+        assert_eq!(
+            deferred, 1,
+            "only the fresh message whose flags differ waits"
+        );
+    }
 
     #[test]
     fn test_flag_diff_detects_read_change() {

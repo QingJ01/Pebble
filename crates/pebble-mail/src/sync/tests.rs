@@ -213,6 +213,20 @@ fn test_sanitize_filename_removes_windows_unsafe_characters() {
 }
 
 #[test]
+fn inbox_flag_check_looks_closer_only_when_highestmodseq_moved() {
+    use super::poll::inbox_flags_may_have_changed;
+    // Never applied, or applied at another MODSEQ: look.
+    assert!(inbox_flags_may_have_changed(None, Some(5)));
+    assert!(inbox_flags_may_have_changed(Some(4), Some(5)));
+    // Unchanged since flags were last applied: nothing to do.
+    assert!(!inbox_flags_may_have_changed(Some(5), Some(5)));
+    // No HIGHESTMODSEQ to compare: leave flags to the full reconcile
+    // instead of fetching them every minute.
+    assert!(!inbox_flags_may_have_changed(Some(5), None));
+    assert!(!inbox_flags_may_have_changed(None, None));
+}
+
+#[test]
 fn zero_poll_interval_is_manual_only() {
     let config = SyncConfig {
         poll_interval_secs: 0,

@@ -151,6 +151,11 @@ pub struct SyncConfig {
     /// mail directly, in seconds: some servers accept IDLE but never report
     /// new mail, and a dead IDLE connection can go unnoticed (#152).
     pub idle_check_interval_secs: u64,
+    /// With CONDSTORE, how often to compare the Inbox's HIGHESTMODSEQ with
+    /// the one flags were last applied at, in seconds, so read and star
+    /// changes made in another client show up without waiting for the full
+    /// reconcile (#120). An unchanged value costs one SELECT.
+    pub inbox_flag_check_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
@@ -160,6 +165,7 @@ impl Default for SyncConfig {
             reconcile_interval_secs: 900,
             initial_fetch_limit: 200,
             idle_check_interval_secs: 120,
+            inbox_flag_check_interval_secs: 60,
         }
     }
 }

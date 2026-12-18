@@ -4,6 +4,7 @@
 use super::*;
 use crate::imap::{ConnectionSecurity, ImapConfig};
 use pebble_core::{Account, ProviderType};
+use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -30,6 +31,36 @@ struct FakeMailbox {
     /// Advertise IDLE. Like some real servers, this one then never reports
     /// anything while idling: it only answers DONE.
     idle: bool,
+    /// Advertise CONDSTORE: SELECT reports HIGHESTMODSEQ, FETCH answers
+    /// MODSEQ and honors CHANGEDSINCE.
+    condstore: bool,
+    /// Last MODSEQ handed out by [`FakeMailbox::mark_seen_elsewhere`].
+    modseq: u64,
+    /// MODSEQ of messages changed after the start; the rest are at 1.
+    changed_at: HashMap<u32, u64>,
+}
+
+impl FakeMailbox {
+    fn message_modseq(&self, uid: u32) -> u64 {
+        self.changed_at.get(&uid).copied().unwrap_or(1)
+    }
+
+    fn highest_modseq(&self) -> u64 {
+        self.modseq.max(1)
+    }
+
+    /// Mark a message read the way another client (webmail) would.
+    fn mark_seen_elsewhere(&mut self, uid: u32) {
+        self.modseq = self.highest_modseq() + 1;
+        let modseq = self.modseq;
+        let message = self
+            .messages
+            .iter_mut()
+            .find(|message| message.uid == uid)
+            .expect("message on the server");
+        message.seen = true;
+        self.changed_at.insert(uid, modseq);
+    }
 }
 
 type Shared = Arc<StdMutex<FakeMailbox>>;
@@ -92,11 +123,14 @@ fn respond(mailbox: &mut FakeMailbox, command: &str) -> Vec<u8> {
     let uid_next = uids.iter().copied().max().unwrap_or(0) + 1;
 
     if upper.starts_with("CAPABILITY") {
+        let mut capabilities = String::from("* CAPABILITY IMAP4rev1 UIDPLUS MOVE");
         if mailbox.idle {
-            push_line(&mut out, "* CAPABILITY IMAP4rev1 UIDPLUS MOVE IDLE");
-        } else {
-            push_line(&mut out, "* CAPABILITY IMAP4rev1 UIDPLUS MOVE");
+            capabilities.push_str(" IDLE");
         }
+        if mailbox.condstore {
+            capabilities.push_str(" CONDSTORE");
+        }
+        push_line(&mut out, capabilities);
     } else if upper.starts_with("LIST") {
         push_line(&mut out, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"");
     } else if upper.starts_with("SELECT") || upper.starts_with("EXAMINE") {
@@ -110,6 +144,12 @@ fn respond(mailbox: &mut FakeMailbox, command: &str) -> Vec<u8> {
             &mut out,
             format!("* OK [UIDNEXT {uid_next}] Predicted next UID"),
         );
+        if mailbox.condstore {
+            push_line(
+                &mut out,
+                format!("* OK [HIGHESTMODSEQ {}] Highest", mailbox.highest_modseq()),
+            );
+        }
         push_line(&mut out, "* FLAGS (\\Seen \\Flagged \\Deleted)");
     } else if upper.starts_with("STATUS") {
         push_line(
@@ -133,8 +173,20 @@ fn respond(mailbox: &mut FakeMailbox, command: &str) -> Vec<u8> {
     } else if upper.starts_with("UID FETCH") {
         let set = command.split_whitespace().nth(2).unwrap_or("");
         let wanted = uids_in_set(set, &uids);
+        let changed_since = upper.split("CHANGEDSINCE ").nth(1).and_then(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<u64>()
+                .ok()
+        });
+        let with_modseq =
+            mailbox.condstore && (changed_since.is_some() || upper.contains("MODSEQ"));
         for (seq, message) in mailbox.messages.iter().enumerate() {
             if !wanted.contains(&message.uid) {
+                continue;
+            }
+            if changed_since.is_some_and(|since| mailbox.message_modseq(message.uid) <= since) {
                 continue;
             }
             let seq = seq + 1;
@@ -174,10 +226,15 @@ fn respond(mailbox: &mut FakeMailbox, command: &str) -> Vec<u8> {
                 out.extend_from_slice(header);
                 out.extend_from_slice(b")\r\n");
             } else {
+                let modseq = if with_modseq {
+                    format!(" MODSEQ ({})", mailbox.message_modseq(message.uid))
+                } else {
+                    String::new()
+                };
                 push_line(
                     &mut out,
                     format!(
-                        "* {seq} FETCH (UID {} FLAGS {} RFC822.SIZE {})",
+                        "* {seq} FETCH (UID {} FLAGS {} RFC822.SIZE {}{modseq})",
                         message.uid,
                         flags(message),
                         message.raw.len()
@@ -512,6 +569,281 @@ fn inbox_subjects(store: &Store) -> Vec<String> {
         .collect();
     subjects.sort();
     subjects
+}
+
+fn inbox_message(store: &Store, subject: &str) -> pebble_core::MessageSummary {
+    let inbox = store
+        .list_folders("acct")
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role == Some(pebble_core::FolderRole::Inbox))
+        .expect("inbox folder");
+    store
+        .list_messages_by_folder(&inbox.id, 100, 0)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.subject == subject)
+        .unwrap_or_else(|| panic!("{subject} is stored"))
+}
+
+async fn wait_until_read(store: &Store, subject: &str) -> pebble_core::MessageSummary {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let message = inbox_message(store, subject);
+            if message.is_read {
+                return message;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{subject} never showed as read"))
+}
+
+/// Flag reconcile leaves rows touched in the last minute alone (local
+/// write-back race guard); age the freshly synced rows past it.
+async fn age_stored_messages(store: &Arc<Store>) {
+    store
+        .with_write_async(|conn| {
+            conn.execute("UPDATE messages SET updated_at = updated_at - 3600", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn count_commands(mailbox: &Shared, pick: impl Fn(&str) -> bool) -> usize {
+    mailbox
+        .lock()
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|command| pick(&command.to_ascii_uppercase()))
+        .count()
+}
+
+/// A flag fetch made by reconcile, as opposed to a download of new mail.
+fn is_flag_fetch(command: &str) -> bool {
+    command.starts_with("UID FETCH")
+        && (command.contains("FLAGS MODSEQ") || command.contains("CHANGEDSINCE"))
+}
+
+async fn stop_worker(stop_tx: watch::Sender<bool>, run: tokio::task::JoinHandle<()>, dir: PathBuf) {
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("worker stops")
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Issue #120: mail read in another client (webmail) stayed unread for up
+/// to 15 minutes, because IDLE and the inbox check only look for new UIDs.
+/// With CONDSTORE the Inbox flag check must pick it up on its own, fetch
+/// only what changed, and leave flags alone while HIGHESTMODSEQ stands still.
+#[tokio::test]
+async fn inbox_flag_check_shows_mail_read_in_another_client() {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: messages(1..=2),
+        idle: true,
+        condstore: true,
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let (worker, stop_tx, mut message_rx) = running_harness_worker(port, Arc::clone(&store), &dir);
+    let (refresh_tx, mut refresh_rx) = mpsc::unbounded_channel();
+    let worker = worker.with_thread_refresh_tx(refresh_tx);
+    // Only the flag check runs often: no inbox check, no timed reconcile.
+    let config = SyncConfig {
+        poll_interval_secs: 3600,
+        reconcile_interval_secs: 3600,
+        idle_check_interval_secs: 3600,
+        inbox_flag_check_interval_secs: 1,
+        ..Default::default()
+    };
+    let run = tokio::spawn(async move { worker.run(config, None).await });
+    next_stored(&mut message_rx, "Message 2").await;
+    age_stored_messages(&store).await;
+
+    // The first check applies the Inbox's flags once and records the MODSEQ
+    // they were applied at (the startup sync deliberately does not).
+    let inbox_id = store
+        .list_folders("acct")
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role == Some(pebble_core::FolderRole::Inbox))
+        .unwrap()
+        .id;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = store.get_folder_sync_state("acct", &inbox_id).unwrap();
+            if parse_imap_folder_cursor(state.as_deref()).highest_modseq == Some(1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the first flag check records the Inbox's MODSEQ");
+    let flag_fetches = count_commands(&mailbox, is_flag_fetch);
+    let selects = count_commands(&mailbox, |c| c.starts_with("SELECT"));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        count_commands(&mailbox, |c| c.starts_with("SELECT")) > selects,
+        "the check keeps running"
+    );
+    assert_eq!(
+        count_commands(&mailbox, is_flag_fetch),
+        flag_fetches,
+        "an unchanged HIGHESTMODSEQ fetches no flags"
+    );
+    assert!(!inbox_message(&store, "Message 1").is_read);
+
+    mailbox.lock().unwrap().mark_seen_elsewhere(1);
+
+    let read = wait_until_read(&store, "Message 1").await;
+    assert!(!inbox_message(&store, "Message 2").is_read);
+    let last_flag_fetch = {
+        let mailbox = mailbox.lock().unwrap();
+        mailbox
+            .commands
+            .iter()
+            .rev()
+            .find(|c| is_flag_fetch(&c.to_ascii_uppercase()))
+            .cloned()
+            .unwrap()
+    };
+    assert!(
+        last_flag_fetch
+            .to_ascii_uppercase()
+            .contains("CHANGEDSINCE 1"),
+        "only what changed is fetched: {last_flag_fetch}"
+    );
+    let refresh = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let refresh = refresh_rx.recv().await.expect("worker still running");
+            if refresh.message_ids.contains(&read.id) {
+                return refresh;
+            }
+        }
+    })
+    .await
+    .expect("open lists are told to refresh");
+    assert_eq!(refresh.folder_ids, vec![inbox_id]);
+
+    stop_worker(stop_tx, run, dir).await;
+}
+
+/// Issue #120: coming back to Pebble from a webmail tab shows at once what
+/// was read there, without waiting for the next flag check.
+#[tokio::test]
+async fn window_focus_shows_mail_read_in_another_client() {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: messages(1..=2),
+        condstore: true,
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let (worker, stop_tx, mut message_rx) = running_harness_worker(port, Arc::clone(&store), &dir);
+    let (trigger_tx, trigger_rx) = mpsc::unbounded_channel();
+    let config = SyncConfig {
+        poll_interval_secs: 3600,
+        reconcile_interval_secs: 3600,
+        inbox_flag_check_interval_secs: 3600,
+        ..Default::default()
+    };
+    let run = tokio::spawn(async move { worker.run(config, Some(trigger_rx)).await });
+    next_stored(&mut message_rx, "Message 2").await;
+    age_stored_messages(&store).await;
+
+    mailbox.lock().unwrap().mark_seen_elsewhere(1);
+    trigger_tx.send(SyncTrigger::WindowFocus).unwrap();
+
+    wait_until_read(&store, "Message 1").await;
+    assert!(!inbox_message(&store, "Message 2").is_read);
+
+    stop_worker(stop_tx, run, dir).await;
+}
+
+/// Issue #120: Sync now only fetched new mail, so mail read in another
+/// client stayed unread until the 15-minute reconcile. A manual refresh
+/// syncs flags too, also on servers without CONDSTORE.
+#[tokio::test]
+async fn manual_refresh_shows_mail_read_in_another_client() {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: messages(1..=2),
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let (worker, stop_tx, mut message_rx) = running_harness_worker(port, Arc::clone(&store), &dir);
+    let (trigger_tx, trigger_rx) = mpsc::unbounded_channel();
+    let config = SyncConfig {
+        poll_interval_secs: 3600,
+        reconcile_interval_secs: 3600,
+        ..Default::default()
+    };
+    let run = tokio::spawn(async move { worker.run(config, Some(trigger_rx)).await });
+    next_stored(&mut message_rx, "Message 2").await;
+    age_stored_messages(&store).await;
+
+    mailbox.lock().unwrap().messages[0].seen = true;
+    trigger_tx.send(SyncTrigger::Manual).unwrap();
+
+    wait_until_read(&store, "Message 1").await;
+    assert!(!inbox_message(&store, "Message 2").is_read);
+
+    stop_worker(stop_tx, run, dir).await;
+}
+
+/// Issue #120: reconcile leaves alone a message stored in the last minute,
+/// but used to record the server's HIGHESTMODSEQ anyway. With CONDSTORE the
+/// next pass only asks for changes after it, so mail read elsewhere right
+/// after it arrived stayed unread for good.
+#[tokio::test]
+async fn mail_read_elsewhere_right_after_it_arrived_is_not_lost() {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: messages(1..=2),
+        condstore: true,
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let worker = harness_worker(port, Arc::clone(&store), &dir);
+    worker.provider.connect().await.unwrap();
+    worker.initial_sync().await.unwrap();
+    let inbox = store
+        .list_folders("acct")
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.role == Some(pebble_core::FolderRole::Inbox))
+        .unwrap();
+    worker.reconcile_folder(&inbox).await.unwrap();
+
+    // Read in webmail while the copy here is still fresh: left for later.
+    mailbox.lock().unwrap().mark_seen_elsewhere(1);
+    worker.reconcile_folder(&inbox).await.unwrap();
+    assert!(!inbox_message(&store, "Message 1").is_read);
+
+    // A minute on, the next pass still asks for that change.
+    age_stored_messages(&store).await;
+    worker.reconcile_folder(&inbox).await.unwrap();
+    assert!(
+        inbox_message(&store, "Message 1").is_read,
+        "commands: {:#?}",
+        mailbox.lock().unwrap().commands
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

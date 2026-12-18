@@ -7,11 +7,6 @@ impl SyncWorker {
             .await
     }
 
-    pub(super) async fn poll_all_new_messages(&self, phase: &str) -> Result<()> {
-        self.poll_new_messages_for_scope(phase, ImapPollScope::Full)
-            .await
-    }
-
     pub(super) async fn poll_new_messages_for_scope(
         &self,
         phase: &str,
@@ -164,6 +159,38 @@ impl SyncWorker {
         }
     }
 
+    /// Read and star changes made in another client (#120). One SELECT
+    /// tells whether anything in the Inbox changed since flags were last
+    /// applied; only then is the Inbox reconciled, which with CONDSTORE
+    /// fetches just the changed messages. Returns whether it reconciled.
+    pub(super) async fn sync_inbox_flags(&self) -> Result<bool> {
+        let account_id = self.base.account_id.clone();
+        let folders = blocking_store(&self.base.store, move |store| {
+            store.list_folders(&account_id)
+        })
+        .await?;
+        let Some(inbox) = folders
+            .into_iter()
+            .find(|folder| folder.role == Some(pebble_core::FolderRole::Inbox))
+        else {
+            return Ok(false);
+        };
+        if Self::is_local_folder(&inbox) {
+            return Ok(false);
+        }
+        let cursor = self.stored_imap_folder_cursor_async(&inbox).await?;
+        let status = self
+            .provider
+            .inner()
+            .get_mailbox_status(&inbox.remote_id)
+            .await?;
+        if !inbox_flags_may_have_changed(cursor.highest_modseq, status.highest_modseq) {
+            return Ok(false);
+        }
+        self.reconcile_folder(&inbox).await?;
+        Ok(true)
+    }
+
     pub(super) async fn reconcile_folder_once(&self, folder: &pebble_core::Folder) -> Result<()> {
         // Skip local-only folders
         if Self::is_local_folder(folder) {
@@ -261,7 +288,11 @@ impl SyncWorker {
         if let Some((remote_flags, server_modseq)) = remote_flags {
             // Step 3: Compute and apply flag diff, leaving messages with
             // queued local changes alone until they reach the server.
-            let flag_changes = reconcile::compute_flag_diff(&local_state, &remote_flags);
+            let (flag_changes, deferred) = reconcile::flag_diff_deferring_recent(
+                &local_state,
+                &remote_flags,
+                pebble_core::now_timestamp(),
+            );
             let pending = message_ids_with_pending_local_changes(
                 &self.base.store,
                 &self.base.account_id,
@@ -278,14 +309,22 @@ impl SyncWorker {
                     flag_changes.len(),
                     folder.name
                 );
+                let changed_ids: Vec<String> =
+                    flag_changes.iter().map(|(id, _, _)| id.clone()).collect();
                 blocking_store(&self.base.store, move |store| {
                     store.bulk_update_flags(&flag_changes)
                 })
                 .await?;
+                // Open lists and unread counts refresh now rather than at
+                // the end of the pass (#120); the Inbox flag check has no
+                // pass end at all.
+                self.base
+                    .emit_list_refresh(vec![folder.id.clone()], changed_ids);
             }
             // Advance MODSEQ only when every server change was applied, so
-            // skipped messages are looked at again on the next pass.
-            if pending.is_empty() && server_modseq > 0 {
+            // skipped messages (queued local changes, or touched in the last
+            // minute) are looked at again on the next pass.
+            if pending.is_empty() && deferred == 0 && server_modseq > 0 {
                 new_modseq = Some(server_modseq);
             }
         }
@@ -515,5 +554,15 @@ impl SyncWorker {
             store.set_folder_sync_state(&account_id, &folder_id, &state)
         })
         .await
+    }
+}
+
+/// Whether the Inbox flag check has to look closer. Without a HIGHESTMODSEQ
+/// (no CONDSTORE, or a NOMODSEQ mailbox) there is nothing cheap to compare,
+/// so flags wait for the full reconcile instead of being fetched every time.
+pub(super) fn inbox_flags_may_have_changed(stored: Option<u64>, server: Option<u64>) -> bool {
+    match server {
+        Some(server) => !reconcile::can_skip_reconcile(stored.unwrap_or(0), server),
+        None => false,
     }
 }

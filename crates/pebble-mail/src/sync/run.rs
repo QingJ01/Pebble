@@ -218,6 +218,17 @@ impl SyncWorker {
                 self.base.account_id
             );
         }
+        // Read and star changes made in another client: neither IDLE nor the
+        // inbox check (both only look for new UIDs) notices them, so with
+        // CONDSTORE the Inbox's HIGHESTMODSEQ is compared on its own timer
+        // (#120). Without CONDSTORE they wait for the full reconcile.
+        let inbox_flag_check_interval =
+            Duration::from_secs(config.inbox_flag_check_interval_secs.max(1));
+        let mut inbox_flag_ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + inbox_flag_check_interval,
+            inbox_flag_check_interval,
+        );
+        inbox_flag_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         let mut last_exists: Option<crate::idle::MailboxUidState> = None;
         let mut backoff = SyncBackoff::new();
@@ -442,12 +453,22 @@ impl SyncWorker {
                                 );
                                 continue;
                             }
-                            let poll_result = if trigger == SyncTrigger::Manual {
-                                self.poll_all_new_messages("manual").await
-                            } else {
-                                self.poll_new_messages().await
-                            };
-                            if let Err(e) = poll_result {
+                            if trigger == SyncTrigger::Manual {
+                                // A refresh syncs everything, flags and
+                                // deletions included (#120), and stands in
+                                // for the next timed reconcile.
+                                if self.full_sync_pass("manual").await {
+                                    backoff.record_success();
+                                    polling_baseline_trusted =
+                                        self.refresh_inbox_local_uid_baseline(&mut last_exists);
+                                } else {
+                                    backoff.record_failure();
+                                }
+                                reconcile_ticker.reset();
+                                inbox_flag_ticker.reset();
+                                continue;
+                            }
+                            if let Err(e) = self.poll_new_messages().await {
                                 warn!("Triggered poll error for account {}: {}", self.base.account_id, e);
                                 self.base.emit_error("poll", &format!("Triggered poll error: {}", e));
                                 backoff.record_failure();
@@ -455,6 +476,12 @@ impl SyncWorker {
                                 backoff.record_success();
                                 polling_baseline_trusted =
                                     self.refresh_inbox_local_uid_baseline(&mut last_exists);
+                                // Coming back to the window, often from a
+                                // webmail tab, shows what was read there.
+                                if supports_condstore && trigger == SyncTrigger::WindowFocus {
+                                    self.check_inbox_flags().await;
+                                    inbox_flag_ticker.reset();
+                                }
                             }
                         }
                         None => {
@@ -463,40 +490,17 @@ impl SyncWorker {
                     }
                 }
                 _ = reconcile_ticker.tick() => {
-                    // Full reconcile: poll new messages + flag diff + deletion detection
-                    self.base.emit_sync_started("reconcile");
-                    let mut reconcile_failed = false;
-                    if let Err(e) = self.poll_new_messages_inner(ImapPollScope::Full).await {
-                        warn!("Reconcile poll error for account {}: {}", self.base.account_id, e);
-                        self.base.emit_error("reconcile", &format!("Reconcile poll error: {}", e));
-                        self.base.emit_sync_error("reconcile", &e.to_string());
-                        backoff.record_failure();
-                        continue;
-                    } else {
+                    if self.full_sync_pass("reconcile").await {
                         backoff.record_success();
                         polling_baseline_trusted =
                             self.refresh_inbox_local_uid_baseline(&mut last_exists);
-                    }
-                    let folders = match self.base.store.list_folders(&self.base.account_id) {
-                        Ok(f) => f,
-                        Err(e) => {
-                            warn!("Reconcile list folders error: {}", e);
-                            self.base.emit_error("reconcile", &format!("List folders error: {}", e));
-                            self.base.emit_sync_error("reconcile", &e.to_string());
-                            continue;
-                        }
-                    };
-                    for folder in &folders {
-                        if let Err(e) = self.reconcile_folder(folder).await {
-                            warn!("Reconcile folder {} error: {}", folder.name, e);
-                            self.base.emit_error("reconcile", &format!("Reconcile {} error: {}", folder.name, e));
-                            reconcile_failed = true;
-                        }
-                    }
-                    if reconcile_failed {
-                        self.base.emit_sync_error("reconcile", "One or more folders failed to reconcile");
                     } else {
-                        self.base.emit_sync_completed("reconcile");
+                        backoff.record_failure();
+                    }
+                }
+                _ = inbox_flag_ticker.tick(), if supports_condstore => {
+                    if !backoff.is_circuit_open() {
+                        self.check_inbox_flags().await;
                     }
                 }
                 Ok(()) = stop_rx.changed() => {
@@ -513,6 +517,68 @@ impl SyncWorker {
         }
         let _ = self.provider.disconnect().await;
         let _ = self.idle_provider.disconnect().await;
+    }
+
+    /// One full pass, reported as a single sync phase: new mail in every
+    /// folder, then flags and deletions of every folder. Returns whether the
+    /// new-mail poll succeeded; folder reconcile errors are reported here.
+    async fn full_sync_pass(&self, phase: &str) -> bool {
+        let (error_type, label) = if phase == "reconcile" {
+            ("reconcile", "Reconcile poll error")
+        } else {
+            ("poll", "Refresh error")
+        };
+        self.base.emit_sync_started(phase);
+        if let Err(e) = self.poll_new_messages_inner(ImapPollScope::Full).await {
+            warn!("{label} for account {}: {}", self.base.account_id, e);
+            self.base.emit_error(error_type, &format!("{label}: {e}"));
+            self.base.emit_sync_error(phase, &e.to_string());
+            return false;
+        }
+        let folders = match self.base.store.list_folders(&self.base.account_id) {
+            Ok(folders) => folders,
+            Err(e) => {
+                warn!("Reconcile list folders error: {}", e);
+                self.base
+                    .emit_error("reconcile", &format!("List folders error: {}", e));
+                self.base.emit_sync_error(phase, &e.to_string());
+                return true;
+            }
+        };
+        let mut reconcile_failed = false;
+        for folder in &folders {
+            if let Err(e) = self.reconcile_folder(folder).await {
+                warn!("Reconcile folder {} error: {}", folder.name, e);
+                self.base.emit_error(
+                    "reconcile",
+                    &format!("Reconcile {} error: {}", folder.name, e),
+                );
+                reconcile_failed = true;
+            }
+        }
+        if reconcile_failed {
+            self.base
+                .emit_sync_error(phase, "One or more folders failed to reconcile");
+        } else {
+            self.base.emit_sync_completed(phase);
+        }
+        true
+    }
+
+    /// The Inbox flag check (#120). A failure is only logged: the inbox
+    /// check and the full reconcile own reconnecting and error reporting.
+    async fn check_inbox_flags(&self) {
+        match self.sync_inbox_flags().await {
+            Ok(true) => debug!(
+                "Inbox flags changed elsewhere for account {}; reconciled",
+                self.base.account_id
+            ),
+            Ok(false) => {}
+            Err(e) => warn!(
+                "Inbox flag check failed for account {}: {}",
+                self.base.account_id, e
+            ),
+        }
     }
 }
 
