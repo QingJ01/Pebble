@@ -336,7 +336,7 @@
     "oauthAccountNote": "此账户通过服务商登录，密码和服务器设置由服务商管理。代理留空时使用全局代理。",
     "deleteAccountSuccess": "账户已移除",
     "deleteAccountFailed": "移除账户失败",
-    "credentialsUnreadableEdit": "这个账户保存的设置无法解密，原有内容都无法保留。请填写密码、收信服务器和端口、发信服务器和端口后再保存。",
+    "credentialsUnreadableEdit": "这个账户保存的设置无法解密，原有内容都无法保留。请填写密码、收信服务器和端口、发信服务器和端口后再保存。如果服务器用的不是该端口常见的加密方式（993、465 用 SSL/TLS，143、587 用 STARTTLS），也请选择加密方式。",
     "accountProxyMode": "代理模式",
     "accountProxyModeInherit": "继承全局代理",
     "accountProxyModeDisabled": "不使用代理",

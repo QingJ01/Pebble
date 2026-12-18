@@ -342,7 +342,7 @@
     "oauthAccountNote": "This account signs in through your provider, so its password and server settings are managed there. Leave the proxy blank to use the global proxy.",
     "deleteAccountSuccess": "Account removed",
     "deleteAccountFailed": "Failed to remove account",
-    "credentialsUnreadableEdit": "This account's saved settings can't be decrypted, so none of them can be kept. Enter the password, the incoming server and port, and the outgoing server and port, then save.",
+    "credentialsUnreadableEdit": "This account's saved settings can't be decrypted, so none of them can be kept. Enter the password, the incoming server and port, and the outgoing server and port, then save. Set Security too if your server doesn't use the usual one for its port (SSL/TLS on 993 and 465, STARTTLS on 143 and 587).",
     "confirmRemoveAccountDetail": "Remove {{email}} from Pebble? Local mail, attachments and changes that haven't synced yet are deleted from this device. Mail on the server is not affected.",
     "tabs": "Settings sections",
     "accountProxyFor": "Proxy for {{email}}",

@@ -454,7 +454,7 @@ function EditAccountModal({ account, initialColor, onClose, onSaved }: {
       setError(isUnreadableCredentialsError(err)
         ? t(
           "settings.credentialsUnreadableEdit",
-          "This account's saved settings can't be decrypted, so none of them can be kept. Enter the password, the incoming server and port, and the outgoing server and port, then save.",
+          "This account's saved settings can't be decrypted, so none of them can be kept. Enter the password, the incoming server and port, and the outgoing server and port, then save. Set Security too if your server doesn't use the usual one for its port (SSL/TLS on 993 and 465, STARTTLS on 143 and 587).",
         )
         : extractErrorMessage(err));
     } finally {

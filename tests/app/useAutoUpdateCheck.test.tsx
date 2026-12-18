@@ -151,10 +151,45 @@ describe("automatic update check", () => {
     expect(updateChecks()).toBe(1);
     expect(toasts()).toEqual([]);
 
+    // Not marked as told yet: quitting from the tray now keeps it for later.
+    expect(profileLocalStorage.getItem(NOTIFIED_UPDATE_KEY)).toBeNull();
+
     hidden = false;
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(toasts()).toEqual(["Pebble 0.4.0 is available"]);
+    expect(profileLocalStorage.getItem(NOTIFIED_UPDATE_KEY)).toBe("0.4.0");
+  });
+
+  it("tells about a version held while hidden after a restart", async () => {
+    hidden = true;
+    const first = renderHook(() => useAutoUpdateCheck());
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_CHECK_STARTUP_DELAY_MS));
+    expect(toasts()).toEqual([]);
+    // Pebble quits from the tray before the window was opened.
+    first.unmount();
+
+    hidden = false;
+    profileLocalStorage.removeItem(LAST_UPDATE_CHECK_KEY);
+    renderHook(() => useAutoUpdateCheck());
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_CHECK_STARTUP_DELAY_MS));
+    expect(toasts()).toEqual(["Pebble 0.4.0 is available"]);
+  });
+
+  it("shows only the newest of the versions found while hidden", async () => {
+    hidden = true;
+    renderHook(() => useAutoUpdateCheck());
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_CHECK_STARTUP_DELAY_MS));
+    latest = "0.4.1";
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_CHECK_INTERVAL_MS));
+    expect(updateChecks()).toBe(2);
+    expect(toasts()).toEqual([]);
+
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(toasts()).toEqual(["Pebble 0.4.1 is available"]);
   });
 });

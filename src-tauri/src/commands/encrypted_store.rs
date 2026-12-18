@@ -96,6 +96,24 @@ pub(crate) fn encrypt_secure_user_data(
     crypto.encrypt_for(SECURE_USER_DATA_PURPOSE, key, plaintext)
 }
 
+/// Start of the error for saved settings (secure user data, the translation
+/// config) this device cannot decrypt, for the same reason as
+/// [`UNREADABLE_CREDENTIALS`]. They can only be entered again.
+pub(crate) const UNREADABLE_SETTINGS: &str = "Saved settings can't be decrypted";
+
+pub(crate) fn unreadable_settings_error(what: &str, cause: PebbleError) -> PebbleError {
+    PebbleError::Auth(format!(
+        "{UNREADABLE_SETTINGS} on this device ({what}); the encryption key in the system \
+         credential store has probably changed. ({cause})"
+    ))
+}
+
+/// Whether `error` says saved settings can't be decrypted (not that they
+/// couldn't be read from the database, which may pass).
+pub(crate) fn is_unreadable_settings_error(error: &PebbleError) -> bool {
+    matches!(error, PebbleError::Auth(message) if message.starts_with(UNREADABLE_SETTINGS))
+}
+
 pub(crate) fn decrypt_secure_user_data(
     crypto: &CryptoService,
     store: &Store,
@@ -103,7 +121,9 @@ pub(crate) fn decrypt_secure_user_data(
     encrypted: &[u8],
 ) -> Result<Vec<u8>> {
     let needs_migration = CryptoService::ciphertext_needs_migration(encrypted);
-    let plaintext = crypto.decrypt_for(SECURE_USER_DATA_PURPOSE, key, encrypted)?;
+    let plaintext = crypto
+        .decrypt_for(SECURE_USER_DATA_PURPOSE, key, encrypted)
+        .map_err(|cause| unreadable_settings_error(key, cause))?;
     if needs_migration {
         let replacement = encrypt_secure_user_data(crypto, key, &plaintext)?;
         store.compare_exchange_secure_user_data(key, encrypted, &replacement)?;

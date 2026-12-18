@@ -213,6 +213,30 @@ fn test_sanitize_filename_removes_windows_unsafe_characters() {
 }
 
 #[test]
+fn a_pending_inbox_check_is_never_pushed_back() {
+    let now = tokio::time::Instant::now();
+    let due = now + Duration::from_secs(120);
+    // Another branch fired a minute later: the check stays due at 120 s.
+    assert_eq!(
+        next_inbox_check_at(
+            Some(due),
+            now + Duration::from_secs(60),
+            Duration::from_secs(120)
+        ),
+        due
+    );
+    // A shorter delay (the window came to the front) brings it forward.
+    assert_eq!(
+        next_inbox_check_at(Some(due), now, Duration::from_secs(10)),
+        now + Duration::from_secs(10)
+    );
+    assert_eq!(
+        next_inbox_check_at(None, now, Duration::from_secs(30)),
+        now + Duration::from_secs(30)
+    );
+}
+
+#[test]
 fn inbox_flag_check_looks_closer_only_when_highestmodseq_moved() {
     use super::poll::inbox_flags_may_have_changed;
     // Never applied, or applied at another MODSEQ: look.

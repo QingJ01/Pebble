@@ -554,6 +554,63 @@ async fn worker_finds_new_mail_the_idle_server_never_reports() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// New mail must still be found by the inbox check while the minute flag
+/// check runs more often than it (#120 review). A timer made afresh on
+/// every pass of the worker's loop restarted each time the flag check
+/// fired, so an inbox check of a minute or more never came: no #152
+/// fallback under IDLE, and no polling in the background.
+async fn inbox_check_still_runs_next_to_the_flag_check(idle: bool) {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: messages(1..=2),
+        idle,
+        condstore: true,
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let (worker, stop_tx, mut message_rx) = running_harness_worker(port, store, &dir);
+    // The inbox check (2 s) is slower than the flag check (1 s), as in
+    // production (2 min under IDLE or in the background vs 1 min).
+    let config = SyncConfig {
+        poll_interval_secs: 2,
+        reconcile_interval_secs: 3600,
+        idle_check_interval_secs: 2,
+        inbox_flag_check_interval_secs: 1,
+        ..Default::default()
+    };
+    let run = tokio::spawn(async move { worker.run(config, None).await });
+    next_stored(&mut message_rx, "Message 2").await;
+    if idle {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !mailbox.lock().unwrap().commands.iter().any(|c| c == "IDLE") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the IDLE watcher starts idling");
+    }
+
+    // New mail arrives; an IDLE server says nothing about it.
+    mailbox.lock().unwrap().messages.extend(messages(3..=3));
+
+    let stored = next_stored(&mut message_rx, "Message 3").await;
+    assert!(stored.notify, "mail found by the inbox check is new mail");
+
+    stop_worker(stop_tx, run, dir).await;
+}
+
+#[tokio::test]
+async fn inbox_check_still_runs_next_to_the_flag_check_under_idle() {
+    inbox_check_still_runs_next_to_the_flag_check(true).await;
+}
+
+#[tokio::test]
+async fn inbox_check_still_runs_next_to_the_flag_check_when_polling() {
+    inbox_check_still_runs_next_to_the_flag_check(false).await;
+}
+
 fn inbox_subjects(store: &Store) -> Vec<String> {
     let inbox = store
         .list_folders("acct")

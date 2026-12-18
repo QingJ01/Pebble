@@ -278,15 +278,24 @@ impl SyncWorker {
             polling_baseline_trusted = self.refresh_inbox_local_uid_baseline(&mut last_exists);
         }
 
+        // When the next inbox check is due. It outlives each pass of the
+        // loop: a timer made afresh every pass restarts whenever another
+        // branch fires, so with the minute flag check an inbox check of a
+        // minute or more never came.
+        let mut inbox_check_at: Option<tokio::time::Instant> = None;
         loop {
             let next_poll_delay = imap_inbox_check_delay(
                 &poll_policy,
                 runtime.context(backoff.failure_count(), Instant::now()),
                 idle_watcher_active.then_some(idle_check_interval),
             );
+            let check_at =
+                next_inbox_check_at(inbox_check_at, tokio::time::Instant::now(), next_poll_delay);
+            inbox_check_at = Some(check_at);
 
             tokio::select! {
-                _ = tokio::time::sleep(next_poll_delay) => {
+                _ = tokio::time::sleep_until(check_at) => {
+                    inbox_check_at = None;
                     if backoff.is_circuit_open() {
                         warn!(
                             "Circuit open for account {} ({} consecutive failures); attempting half-open poll after scheduled delay",

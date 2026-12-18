@@ -195,6 +195,22 @@ fn imap_inbox_check_delay(
     }
 }
 
+/// When the IMAP worker's next inbox check is due: `delay` from now, or the
+/// time already set if that is sooner. Other events in the loop (the flag
+/// check, triggers) must not push a pending check back; a shorter delay,
+/// such as after the window comes to the front, brings it forward.
+fn next_inbox_check_at(
+    pending: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+    delay: Duration,
+) -> tokio::time::Instant {
+    let fresh = now + delay;
+    match pending {
+        Some(pending) => pending.min(fresh),
+        None => fresh,
+    }
+}
+
 fn first_reconcile_deadline(now: Instant, interval: Duration) -> Instant {
     now + interval
 }

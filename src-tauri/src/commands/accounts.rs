@@ -351,18 +351,41 @@ fn blank_account_credentials() -> AccountCredentials {
 /// them can be kept, so the edit starts blank only when it brings everything
 /// a working account needs (`edit_is_complete`); otherwise the error stands,
 /// and it tells the user what to enter.
+/// The credentials an edit starts from, and whether they start from scratch
+/// (none saved, or saved ones that can't be decrypted).
 fn credentials_to_edit(
     loaded: pebble_core::Result<Option<Vec<u8>>>,
     edit_is_complete: bool,
-) -> pebble_core::Result<AccountCredentials> {
+) -> pebble_core::Result<(AccountCredentials, bool)> {
     match loaded {
-        Ok(Some(decrypted)) => deserialize_account_credentials(&decrypted),
-        Ok(None) => Ok(blank_account_credentials()),
+        Ok(Some(decrypted)) => Ok((deserialize_account_credentials(&decrypted)?, false)),
+        Ok(None) => Ok((blank_account_credentials(), true)),
         Err(error) if edit_is_complete && is_unreadable_credentials_error(&error) => {
             tracing::warn!("Replacing undecryptable account credentials with the edited ones");
-            Ok(blank_account_credentials())
+            Ok((blank_account_credentials(), true))
         }
         Err(error) => Err(error),
+    }
+}
+
+/// The security an edit leaves a server with. "Keep current" keeps the saved
+/// value; with nothing saved to keep, a standard port says what it means
+/// (implicit TLS used to be assumed, which broke the usual STARTTLS on 587
+/// and 143, so every send or sync failed after recovering an account).
+fn edited_security(
+    current: ConnectionSecurity,
+    chosen: Option<ConnectionSecurity>,
+    port: u16,
+    from_scratch: bool,
+) -> ConnectionSecurity {
+    match chosen {
+        Some(security) => security,
+        None if from_scratch => match port {
+            993 | 995 | 465 => ConnectionSecurity::Tls,
+            143 | 110 | 587 | 25 => ConnectionSecurity::StartTls,
+            _ => current,
+        },
+        None => current,
     }
 }
 
@@ -565,7 +588,7 @@ pub async fn update_account(
         && imap_port.is_some()
         && smtp_host.is_some()
         && smtp_port.is_some();
-    let mut creds = credentials_to_edit(
+    let (mut creds, from_scratch) = credentials_to_edit(
         load_account_auth_data(&state.crypto, &state.store, &account_id),
         edit_is_complete,
     )?;
@@ -590,9 +613,12 @@ pub async fn update_account(
     if let Some(ref pw) = password {
         creds.imap.password = pw.clone();
     }
-    if let Some(sec) = imap_security {
-        creds.imap.security = sec;
-    }
+    creds.imap.security = edited_security(
+        creds.imap.security.clone(),
+        imap_security,
+        creds.imap.port,
+        from_scratch,
+    );
     if let Some(accept_invalid_certs) = accept_invalid_certs {
         creds.imap.accept_invalid_certs = accept_invalid_certs;
     }
@@ -616,9 +642,12 @@ pub async fn update_account(
     if let Some(ref pw) = password {
         creds.smtp.password = pw.clone();
     }
-    if let Some(sec) = smtp_security {
-        creds.smtp.security = sec;
-    }
+    creds.smtp.security = edited_security(
+        creds.smtp.security.clone(),
+        smtp_security,
+        creds.smtp.port,
+        from_scratch,
+    );
     if let Some(accept_invalid_certs) = accept_invalid_certs {
         creds.smtp.accept_invalid_certs = accept_invalid_certs;
     }
@@ -1093,9 +1122,26 @@ mod tests {
 
     #[test]
     fn undecryptable_credentials_can_be_replaced_by_a_complete_edit() {
-        let creds = credentials_to_edit(credentials_from_another_key(), true).unwrap();
+        let (creds, from_scratch) =
+            credentials_to_edit(credentials_from_another_key(), true).unwrap();
+        assert!(from_scratch);
         assert!(creds.imap.host.is_empty());
         assert!(creds.smtp.password.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_edit_takes_security_from_standard_ports() {
+        use ConnectionSecurity::{Plain, StartTls, Tls};
+        // Nothing to keep: the usual STARTTLS ports are not turned into TLS.
+        assert_eq!(edited_security(Tls, None, 587, true), StartTls);
+        assert_eq!(edited_security(Tls, None, 143, true), StartTls);
+        assert_eq!(edited_security(Tls, None, 465, true), Tls);
+        assert_eq!(edited_security(Tls, None, 993, true), Tls);
+        assert_eq!(edited_security(Tls, None, 2525, true), Tls);
+        // A choice always wins, and saved settings keep their own.
+        assert_eq!(edited_security(Tls, Some(Plain), 587, true), Plain);
+        assert_eq!(edited_security(Tls, None, 587, false), Tls);
+        assert_eq!(edited_security(StartTls, Some(Tls), 587, false), Tls);
     }
 
     #[test]

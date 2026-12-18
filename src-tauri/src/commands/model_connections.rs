@@ -25,7 +25,9 @@ use crate::commands::agent_model::{
     chat_completions_url, is_local_endpoint, load_selection, merge_api_key, save_selection,
     AgentModelTest, AssistantSelection, StoredAssistant,
 };
-use crate::commands::encrypted_store::{load_secure_user_data, store_secure_user_data};
+use crate::commands::encrypted_store::{
+    is_unreadable_settings_error, load_secure_user_data, store_secure_user_data,
+};
 use crate::commands::network::get_global_proxy_raw;
 use crate::state::AppState;
 use pebble_core::{new_id, PebbleError};
@@ -131,9 +133,18 @@ fn write_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The saved connections. Ones this device can't decrypt (the key in the
+/// system credential store changed) count as none, so they can be set up
+/// again and a backup can still be restored; the next save replaces them.
 pub fn load_connections(state: &AppState) -> CmdResult<Connections> {
-    let Some(bytes) = load_secure_user_data(&state.crypto, &state.store, CONNECTIONS_KEY)? else {
-        return Ok(Connections::default());
+    let bytes = match load_secure_user_data(&state.crypto, &state.store, CONNECTIONS_KEY) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(Connections::default()),
+        Err(error) if is_unreadable_settings_error(&error) => {
+            tracing::warn!("Model connections can't be decrypted; starting from none: {error}");
+            return Ok(Connections::default());
+        }
+        Err(error) => return Err(error),
     };
     serde_json::from_slice(&bytes)
         .map_err(|e| PebbleError::Internal(format!("Unreadable model connections: {e}")))
@@ -198,6 +209,19 @@ fn save_translate(
         })
 }
 
+/// `loaded`, or nothing when it can't be decrypted on this device: there is
+/// nothing to carry over or list from it, and the feature that needs it
+/// says so when it runs.
+fn unless_unreadable<T>(loaded: CmdResult<Option<T>>, what: &str) -> CmdResult<Option<T>> {
+    match loaded {
+        Err(error) if is_unreadable_settings_error(&error) => {
+            tracing::warn!("Skipping {what}: {error}");
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
 /// Turn the assistant's and translation's own endpoint and key into shared
 /// connections. Idempotent and cheap: run at startup, after a restore and
 /// before the settings are shown.
@@ -206,7 +230,7 @@ pub fn migrate(state: &AppState) -> CmdResult<()> {
     let mut connections = load_connections(state)?;
     let before = connections.clone();
 
-    let assistant = match load_selection(state)? {
+    let assistant = match unless_unreadable(load_selection(state), "the assistant's model")? {
         Some(StoredAssistant::Legacy(config)) if !config.endpoint.trim().is_empty() => {
             let id = connections.find_or_add_api(&config.endpoint, &config.api_key);
             Some(AssistantSelection {
@@ -217,7 +241,7 @@ pub fn migrate(state: &AppState) -> CmdResult<()> {
         _ => None,
     };
 
-    let translate = match load_translate(state)? {
+    let translate = match unless_unreadable(load_translate(state), "the translation settings")? {
         Some((
             TranslateProviderConfig::LLM {
                 endpoint,
@@ -383,11 +407,11 @@ pub(crate) fn resolve_translate_llm(
 
 /// Which connections the assistant and translation use.
 fn usage(state: &AppState) -> CmdResult<(Option<String>, Option<String>)> {
-    let assistant = match load_selection(state)? {
+    let assistant = match unless_unreadable(load_selection(state), "the assistant's model")? {
         Some(StoredAssistant::Selection(selection)) => Some(selection.connection_id),
         _ => None,
     };
-    let translate = match load_translate(state)? {
+    let translate = match unless_unreadable(load_translate(state), "the translation settings")? {
         Some((
             TranslateProviderConfig::LLM {
                 connection_id: Some(id),
@@ -405,7 +429,9 @@ fn usage(state: &AppState) -> CmdResult<(Option<String>, Option<String>)> {
 /// without a model and translation without an engine until the user picks
 /// one.
 fn release(state: &AppState, connection_id: &str) -> CmdResult<()> {
-    if let Some(StoredAssistant::Selection(selection)) = load_selection(state)? {
+    if let Some(StoredAssistant::Selection(selection)) =
+        unless_unreadable(load_selection(state), "the assistant's model")?
+    {
         if selection.connection_id == connection_id {
             crate::commands::agent_model::delete_selection(state)?;
         }
@@ -416,7 +442,7 @@ fn release(state: &AppState, connection_id: &str) -> CmdResult<()> {
             ..
         },
         _,
-    )) = load_translate(state)?
+    )) = unless_unreadable(load_translate(state), "the translation settings")?
     {
         if id == connection_id {
             state.store.delete_translate_config()?;
@@ -447,7 +473,7 @@ pub(crate) fn backup_parts(
         .into_iter()
         .filter(|c| matches!(c.kind, ConnectionKind::OpenaiCompatible { .. }))
         .collect();
-    let assistant = match load_selection(state)? {
+    let assistant = match unless_unreadable(load_selection(state), "the assistant's model")? {
         Some(StoredAssistant::Selection(selection))
             if connections.iter().any(|c| c.id == selection.connection_id) =>
         {
@@ -1048,6 +1074,65 @@ mod tests {
             ),
             "this device's ChatGPT connection is kept"
         );
+    }
+
+    /// The key in the system credential store changed (another computer or
+    /// user, a reinstalled system) while the data folder was kept: none of
+    /// the saved model settings can be decrypted. The AI area, translation
+    /// settings, backups and restoring a backup must still work, as they
+    /// did in 0.3.0, and saving replaces what can't be read.
+    #[test]
+    fn settings_that_cant_be_decrypted_count_as_none() {
+        let state = test_state();
+        let other_key = pebble_crypto::CryptoService::from_key([3; 32]);
+        let saved = serde_json::to_vec(&Connections {
+            connections: vec![api("old", "https://api.example.com/v1", "k")],
+        })
+        .unwrap();
+        store_secure_user_data(&other_key, &state.store, CONNECTIONS_KEY, &saved).unwrap();
+        let legacy = serde_json::to_vec(&AgentModelConfig {
+            endpoint: "https://api.example.com/v1".into(),
+            model: "m".into(),
+            api_key: "k".into(),
+        })
+        .unwrap();
+        store_secure_user_data(&other_key, &state.store, "agent_model", &legacy).unwrap();
+        let translate =
+            serde_json::to_string(&legacy_llm("https://api.example.com/v1", "k", "m")).unwrap();
+        let now = pebble_core::now_timestamp();
+        state
+            .store
+            .save_translate_config(&pebble_core::TranslateConfig {
+                id: crate::commands::encrypted_store::ACTIVE_TRANSLATE_CONFIG_ID.to_string(),
+                provider_type: "llm".to_string(),
+                config: crate::commands::translate::encrypt_config(
+                    &AppState::new(
+                        pebble_store::Store::open_in_memory().unwrap(),
+                        pebble_search::TantivySearch::open_in_memory().unwrap(),
+                        pebble_crypto::CryptoService::from_key([3; 32]),
+                        std::sync::mpsc::channel().0,
+                        std::env::temp_dir().join("pebble-model-connections-other-key"),
+                    ),
+                    &translate,
+                )
+                .unwrap(),
+                is_enabled: true,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+
+        migrate(&state).expect("migration skips what it can't read");
+        assert!(load_connections(&state).unwrap().connections.is_empty());
+        assert_eq!(usage(&state).unwrap(), (None, None));
+        let (connections, assistant) = backup_parts(&state).expect("a backup can be made");
+        assert!(connections.is_empty() && assistant.is_none());
+        let merged =
+            merged_for_restore(&state, vec![api("new", "https://api.example.com/v1", "k")])
+                .expect("a backup can be restored");
+        assert_eq!(merged.connections.len(), 1);
+        save_connections(&state, &merged).unwrap();
+        assert_eq!(load_connections(&state).unwrap().connections[0].id, "new");
     }
 
     fn api(id: &str, endpoint: &str, key: &str) -> ModelConnection {

@@ -72,8 +72,11 @@ pub(crate) fn decrypt_config_with_store(
     }
     let bytes = hex_decode(stored)?;
     let needs_migration = pebble_crypto::CryptoService::ciphertext_needs_migration(&bytes);
-    let decrypted =
-        crypto.decrypt_for(TRANSLATE_CONFIG_PURPOSE, ACTIVE_TRANSLATE_CONFIG_ID, &bytes)?;
+    let decrypted = crypto
+        .decrypt_for(TRANSLATE_CONFIG_PURPOSE, ACTIVE_TRANSLATE_CONFIG_ID, &bytes)
+        .map_err(|cause| {
+            crate::commands::encrypted_store::unreadable_settings_error("translation", cause)
+        })?;
     let plaintext = String::from_utf8(decrypted)
         .map_err(|e| PebbleError::Internal(format!("Invalid UTF-8 in decrypted config: {e}")))?;
     if needs_migration {
@@ -274,7 +277,16 @@ fn resolve_submitted_config(
     let submitted: TranslateProviderConfig = serde_json::from_str(config)
         .map_err(|e| PebbleError::Translate(format!("Invalid config: {e}")))?;
     let stored = if provider_api_key(&submitted).is_none() {
-        load_stored_provider_config(state)?
+        match load_stored_provider_config(state) {
+            // Settings this device can't decrypt have no key to keep; saving
+            // new ones is how they are replaced.
+            Err(error)
+                if crate::commands::encrypted_store::is_unreadable_settings_error(&error) =>
+            {
+                None
+            }
+            other => other?,
+        }
     } else {
         None
     };

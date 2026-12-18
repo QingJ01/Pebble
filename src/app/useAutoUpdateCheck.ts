@@ -48,6 +48,9 @@ export function useAutoUpdateCheck() {
 
     function announce({ latest_version: version, current_version: current, release_url: url }: UpdateInfo) {
       const show = () => {
+        // Marked only once it is on screen: a notice held for a hidden
+        // window is not lost if Pebble quits before the window comes back.
+        profileLocalStorage.setItem(NOTIFIED_UPDATE_KEY, version);
         const t = tRef.current;
         useToastStore.getState().addToast({
           type: "info",
@@ -67,7 +70,9 @@ export function useAutoUpdateCheck() {
         show();
         return;
       }
-      // Hidden in the tray: say it once the window is back.
+      // Hidden in the tray: say it once the window is back. A newer version
+      // found meanwhile replaces the one waiting.
+      if (waitForWindow) document.removeEventListener("visibilitychange", waitForWindow);
       waitForWindow = () => {
         if (document.hidden) return;
         document.removeEventListener("visibilitychange", waitForWindow!);
@@ -83,7 +88,6 @@ export function useAutoUpdateCheck() {
         if (stopped) return;
         profileLocalStorage.setItem(LAST_UPDATE_CHECK_KEY, String(Date.now()));
         if (info.is_newer && profileLocalStorage.getItem(NOTIFIED_UPDATE_KEY) !== info.latest_version) {
-          profileLocalStorage.setItem(NOTIFIED_UPDATE_KEY, info.latest_version);
           announce(info);
         }
         schedule(UPDATE_CHECK_INTERVAL_MS);
