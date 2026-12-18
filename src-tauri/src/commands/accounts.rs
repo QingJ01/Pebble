@@ -1,5 +1,7 @@
 use crate::account_colors::default_account_color;
-use crate::commands::encrypted_store::{load_account_auth_data, store_account_auth_data};
+use crate::commands::encrypted_store::{
+    is_unreadable_credentials_error, load_account_auth_data, store_account_auth_data,
+};
 use crate::commands::network::{
     account_proxy_setting_from_parts, get_global_proxy_raw, http_proxy_from_mail_proxy,
     is_inherit_proxy_mode, mail_proxy_from_http, normalize_account_proxy_setting,
@@ -316,6 +318,54 @@ impl std::fmt::Debug for AddAccountRequest {
     }
 }
 
+fn blank_account_credentials() -> AccountCredentials {
+    AccountCredentials {
+        proxy_mode: AccountProxyMode::Inherit,
+        imap: ImapConfig {
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: String::new(),
+            security: ConnectionSecurity::default(),
+            accept_invalid_certs: false,
+            proxy: None,
+        },
+        smtp: SmtpConfig {
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: String::new(),
+            security: ConnectionSecurity::default(),
+            accept_invalid_certs: false,
+            proxy: None,
+        },
+        allow_plaintext: false,
+    }
+}
+
+/// The credentials an account edit starts from, given what loading the stored
+/// ones returned.
+///
+/// None stored (first edit, or a legacy OAuth-only account moving to IMAP):
+/// a blank template the edit fills in. Stored but undecryptable: nothing of
+/// them can be kept, so the edit starts blank only when it brings everything
+/// a working account needs (`edit_is_complete`); otherwise the error stands,
+/// and it tells the user what to enter.
+fn credentials_to_edit(
+    loaded: pebble_core::Result<Option<Vec<u8>>>,
+    edit_is_complete: bool,
+) -> pebble_core::Result<AccountCredentials> {
+    match loaded {
+        Ok(Some(decrypted)) => deserialize_account_credentials(&decrypted),
+        Ok(None) => Ok(blank_account_credentials()),
+        Err(error) if edit_is_complete && is_unreadable_credentials_error(&error) => {
+            tracing::warn!("Replacing undecryptable account credentials with the edited ones");
+            Ok(blank_account_credentials())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Resolve the login username for IMAP/SMTP, defaulting to the account email
 /// when left blank (the common case where the mail login equals the address).
 /// Applied on both account creation and update so the two paths stay consistent.
@@ -510,35 +560,15 @@ pub async fn update_account(
         .map(|account| account.provider)
         .ok_or_else(|| PebbleError::Internal(format!("Account not found: {account_id}")))?;
 
-    // Parse the existing encrypted blob into a typed view. If the row is
-    // missing (first-time edit, or a legacy OAuth-only account moving to
-    // IMAP), seed a blank template that the mutations below can fill in.
-    let mut creds: AccountCredentials =
-        match load_account_auth_data(&state.crypto, &state.store, &account_id)? {
-            Some(decrypted) => deserialize_account_credentials(&decrypted)?,
-            None => AccountCredentials {
-                proxy_mode: AccountProxyMode::Inherit,
-                imap: ImapConfig {
-                    host: String::new(),
-                    port: 0,
-                    username: String::new(),
-                    password: String::new(),
-                    security: ConnectionSecurity::default(),
-                    accept_invalid_certs: false,
-                    proxy: None,
-                },
-                smtp: SmtpConfig {
-                    host: String::new(),
-                    port: 0,
-                    username: String::new(),
-                    password: String::new(),
-                    security: ConnectionSecurity::default(),
-                    accept_invalid_certs: false,
-                    proxy: None,
-                },
-                allow_plaintext: false,
-            },
-        };
+    let edit_is_complete = password.is_some()
+        && imap_host.is_some()
+        && imap_port.is_some()
+        && smtp_host.is_some()
+        && smtp_port.is_some();
+    let mut creds = credentials_to_edit(
+        load_account_auth_data(&state.crypto, &state.store, &account_id),
+        edit_is_complete,
+    )?;
 
     let updated_proxy = if proxy_host.is_some() || proxy_port.is_some() {
         Some(
@@ -1037,6 +1067,47 @@ mod tests {
         assert!(lock_key_belongs_to_account("signature:acct-1", "acct-1"));
         assert!(!lock_key_belongs_to_account("acct-10", "acct-1"));
         assert!(!lock_key_belongs_to_account("email_templates", "acct-1"));
+    }
+
+    /// What loading credentials saved under a key this device no longer has returns.
+    fn credentials_from_another_key() -> pebble_core::Result<Option<Vec<u8>>> {
+        let store = pebble_store::Store::open_in_memory().unwrap();
+        store
+            .insert_account(&Account {
+                id: "a".into(),
+                email: "user@example.com".into(),
+                display_name: "User".into(),
+                account_label: None,
+                provider_display_name: None,
+                color: None,
+                provider: ProviderType::Imap,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        let old_key = pebble_crypto::CryptoService::from_key([1; 32]);
+        store_account_auth_data(&old_key, &store, "a", b"{}").unwrap();
+        let new_key = pebble_crypto::CryptoService::from_key([2; 32]);
+        load_account_auth_data(&new_key, &store, "a")
+    }
+
+    #[test]
+    fn undecryptable_credentials_can_be_replaced_by_a_complete_edit() {
+        let creds = credentials_to_edit(credentials_from_another_key(), true).unwrap();
+        assert!(creds.imap.host.is_empty());
+        assert!(creds.smtp.password.is_empty());
+    }
+
+    #[test]
+    fn undecryptable_credentials_need_a_complete_edit() {
+        let error = credentials_to_edit(credentials_from_another_key(), false).unwrap_err();
+        assert!(is_unreadable_credentials_error(&error), "{error}");
+    }
+
+    #[test]
+    fn other_credential_errors_are_never_replaced() {
+        let storage_error = Err(PebbleError::Storage("database is locked".into()));
+        assert!(credentials_to_edit(storage_error, true).is_err());
     }
 
     #[test]

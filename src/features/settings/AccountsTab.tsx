@@ -34,7 +34,7 @@ import { realtimePreferenceToPollInterval, useUIStore, type RealtimeStatus } fro
 import { toastError, useToastStore } from "@/stores/toast.store";
 import AccountSetup from "@/components/AccountSetup";
 import SyncRangeFields, { syncRangeDays, syncRangeDraft } from "@/components/SyncRangeFields";
-import { extractErrorMessage } from "@/lib/extractErrorMessage";
+import { describeError, extractErrorMessage, isUnreadableCredentialsError } from "@/lib/extractErrorMessage";
 import { getSignature, setSignature } from "@/lib/signatures";
 import { ACCOUNT_COLOR_PRESETS, assignAccountColors, getAccountColor } from "@/lib/accountColors";
 import { SettingsList, SettingsListRow, SettingsNotice, SettingsSection, StatusChip } from "./SettingsLayout";
@@ -59,7 +59,9 @@ export default function AccountsTab() {
       const report = await testAccountConnection(accountId);
       setTestResult({ id: accountId, ok: true, message: report });
     } catch (err) {
-      const msg = extractErrorMessage(err);
+      const raw = extractErrorMessage(err);
+      // The raw text stays under the explanation, for bug reports.
+      const msg = isUnreadableCredentialsError(err) ? `${describeError(err).title}\n\n${raw}` : raw;
       setTestResult({ id: accountId, ok: false, message: msg });
     } finally {
       setTestingId(null);
@@ -167,19 +169,20 @@ export default function AccountsTab() {
                       </span>
                     )}
                   </div>
+                  {/* Under the account it was run for: shown below the whole
+                      list, it read as a problem with the last account. */}
+                  {testResult?.id === account.id && (
+                    <SettingsNotice
+                      tone={testResult.ok ? "success" : "danger"}
+                      style={{ whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", marginTop: "var(--space-2)" }}
+                    >
+                      {testResult.message}
+                    </SettingsNotice>
+                  )}
                 </SettingsListRow>
               );
             })}
           </SettingsList>
-        )}
-
-        {testResult && (
-          <SettingsNotice
-            tone={testResult.ok ? "success" : "danger"}
-            style={{ whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)" }}
-          >
-            {testResult.message}
-          </SettingsNotice>
         )}
       </SettingsSection>
 
@@ -448,7 +451,12 @@ function EditAccountModal({ account, initialColor, onClose, onSaved }: {
       await setSignature(account.id, signature);
       onSaved();
     } catch (err) {
-      setError(extractErrorMessage(err));
+      setError(isUnreadableCredentialsError(err)
+        ? t(
+          "settings.credentialsUnreadableEdit",
+          "This account's saved settings can't be decrypted, so none of them can be kept. Enter the password, the incoming server and port, and the outgoing server and port, then save.",
+        )
+        : extractErrorMessage(err));
     } finally {
       setLoading(false);
     }

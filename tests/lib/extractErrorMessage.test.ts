@@ -6,6 +6,7 @@ import {
   describeError,
   extractErrorMessage,
   formatError,
+  isUnreadableCredentialsError,
   parseError,
 } from "../../src/lib/extractErrorMessage";
 
@@ -51,6 +52,20 @@ describe("error helpers", () => {
     expect(describeError({ kind: "Internal", message: "x" }).title).toBe(readLocale("en").errors.unknown);
     // Specific kinds win over the fallback.
     expect(describeError({ kind: "Auth", message: "x" }, { fallbackKey: "errors.saveDraft" }).title).toBe(readLocale("en").errors.auth);
+  });
+
+  it("explains undecryptable account credentials instead of an expired sign-in", async () => {
+    const err = {
+      kind: "Auth",
+      message: "Saved credentials can't be decrypted on this device; ... (Authentication failed: Decryption failed: aead::Error)",
+    };
+    expect(isUnreadableCredentialsError(err)).toBe(true);
+    expect(isUnreadableCredentialsError({ kind: "Auth", message: "IMAP login failed" })).toBe(false);
+    expect(isUnreadableCredentialsError({ kind: "Internal", message: err.message })).toBe(false);
+    await i18n.changeLanguage("zh");
+    expect(describeError(err).title).toBe(readLocale("zh").errors.credentialsUnreadable);
+    await i18n.changeLanguage("en");
+    expect(describeError(err).title).toBe(readLocale("en").errors.credentialsUnreadable);
   });
 
   it("formats a single inline string", () => {

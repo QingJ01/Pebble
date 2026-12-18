@@ -107,6 +107,7 @@ const EN_FALLBACKS: Record<string, string> = {
   "errors.privacy": "Couldn't apply privacy settings to this message.",
   "errors.unsupportedProvider": "This mail provider isn't supported for this action.",
   "errors.validation": "Some input is invalid. Check it and try again.",
+  "errors.credentialsUnreadable": "This account's saved password can't be decrypted on this device, usually because the key in the system credential store changed (another computer or user, or a reinstalled system). Edit the account and enter its password and server settings again.",
   "errors.unknown": "Something went wrong. Please try again.",
   "errors.loadMessage": "Couldn't load this message. Try selecting it again.",
   "errors.saveDraft": "Couldn't save the draft. Your text is still here; try again.",
@@ -145,6 +146,16 @@ export function parseError(err: unknown): ParsedError {
   return { kind: "Unknown", message: text };
 }
 
+/** Start of the backend error for account credentials this device can't decrypt
+ * (`UNREADABLE_CREDENTIALS` in src-tauri/src/commands/encrypted_store.rs). */
+const UNREADABLE_CREDENTIALS = "Saved credentials can't be decrypted";
+
+/** Whether `err` says an account's saved credentials can't be decrypted on this device. */
+export function isUnreadableCredentialsError(err: unknown): boolean {
+  const { kind, message } = parseError(err);
+  return kind === "Auth" && message.startsWith(UNREADABLE_CREDENTIALS);
+}
+
 /** Extract a human-readable (raw, unlocalized) error message from an unknown catch value. */
 export function extractErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -176,7 +187,10 @@ export function describeError(err: unknown, options: DescribeErrorOptions = {}):
   const { kind, message } = parseError(err);
   const kindKey = KIND_KEYS[kind];
   let title: string;
-  if (options.fallbackKey && (PREFER_FALLBACK.has(kind) || !kindKey)) {
+  if (isUnreadableCredentialsError(err)) {
+    // Not an expired sign-in: reconnecting won't help, re-entering will.
+    title = translate("errors.credentialsUnreadable", EN_FALLBACKS["errors.credentialsUnreadable"]);
+  } else if (options.fallbackKey && (PREFER_FALLBACK.has(kind) || !kindKey)) {
     title = translate(options.fallbackKey, options.fallback ?? EN_FALLBACKS[options.fallbackKey] ?? EN_FALLBACKS["errors.unknown"]);
   } else {
     const key = kindKey ?? "errors.unknown";

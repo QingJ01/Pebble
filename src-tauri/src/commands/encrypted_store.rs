@@ -1,5 +1,5 @@
 use crate::state::AppState;
-use pebble_core::Result;
+use pebble_core::{PebbleError, Result};
 use pebble_crypto::CryptoService;
 use pebble_store::Store;
 use std::sync::Arc;
@@ -30,6 +30,26 @@ pub(crate) fn encrypt_account_auth_data(
     crypto.encrypt_for(ACCOUNT_AUTH_DATA_PURPOSE, account_id, plaintext)
 }
 
+/// Start of the error for account credentials this device cannot decrypt.
+/// The frontend matches it to explain the error in the user's language.
+pub(crate) const UNREADABLE_CREDENTIALS: &str = "Saved credentials can't be decrypted";
+
+/// The credentials are stored but the key no longer opens them, usually
+/// because the key in the system credential store changed (another
+/// computer or user, a reinstalled system). Only entering them again helps.
+fn unreadable_credentials_error(cause: PebbleError) -> PebbleError {
+    PebbleError::Auth(format!(
+        "{UNREADABLE_CREDENTIALS} on this device; the encryption key in the system credential \
+         store has probably changed. Edit the account and enter its password and server \
+         settings again. ({cause})"
+    ))
+}
+
+/// Whether `error` says the account's stored credentials can't be decrypted.
+pub(crate) fn is_unreadable_credentials_error(error: &PebbleError) -> bool {
+    matches!(error, PebbleError::Auth(message) if message.starts_with(UNREADABLE_CREDENTIALS))
+}
+
 pub(crate) fn decrypt_account_auth_data(
     crypto: &CryptoService,
     store: &Store,
@@ -37,7 +57,9 @@ pub(crate) fn decrypt_account_auth_data(
     encrypted: &[u8],
 ) -> Result<Vec<u8>> {
     let needs_migration = CryptoService::ciphertext_needs_migration(encrypted);
-    let plaintext = crypto.decrypt_for(ACCOUNT_AUTH_DATA_PURPOSE, account_id, encrypted)?;
+    let plaintext = crypto
+        .decrypt_for(ACCOUNT_AUTH_DATA_PURPOSE, account_id, encrypted)
+        .map_err(unreadable_credentials_error)?;
     if needs_migration {
         let replacement = encrypt_account_auth_data(crypto, account_id, &plaintext)?;
         store.compare_exchange_auth_data(account_id, encrypted, &replacement)?;
@@ -304,6 +326,22 @@ mod tests {
         store.set_auth_data("account-2", &encrypted).unwrap();
 
         assert!(load_account_auth_data(&crypto, &store, "account-2").is_err());
+    }
+
+    #[test]
+    fn credentials_from_another_key_are_reported_as_unreadable() {
+        let store = Store::open_in_memory().unwrap();
+        insert_account(&store, "account-1");
+        let old_key = CryptoService::from_key([1_u8; 32]);
+        store_account_auth_data(&old_key, &store, "account-1", b"secret").unwrap();
+
+        let new_key = CryptoService::from_key([2_u8; 32]);
+        let error = load_account_auth_data(&new_key, &store, "account-1").unwrap_err();
+
+        assert!(is_unreadable_credentials_error(&error), "{error}");
+        assert!(!is_unreadable_credentials_error(&PebbleError::Auth(
+            "IMAP login failed".to_string()
+        )));
     }
 
     fn save_translate_config(store: &Store, config: &str) {
