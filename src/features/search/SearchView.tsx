@@ -177,8 +177,10 @@ export default function SearchView() {
           id="search-results-pane"
           className="scroll-region search-results-scroll"
           style={{
+            // Full width on its own; next to an open message, the list keeps
+            // the splitter's width and leaves the message most of the room.
             width: selectedId ? `${listPane.width}px` : "100%",
-            maxWidth: "55%",
+            maxWidth: selectedId ? "55%" : undefined,
             flexShrink: 0,
             overflow: "auto",
             borderRight: selectedId ? "1px solid var(--color-border)" : "none",
