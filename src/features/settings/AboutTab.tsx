@@ -5,14 +5,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { Copy, RefreshCw, X } from "lucide-react";
 import iconUrl from "@/assets/app-icon.png";
 import { readAppLog, type AppLogSnapshot } from "@/lib/api";
+import { checkForUpdate, RELEASES_URL } from "@/features/updates/api";
+import { useUIStore } from "@/stores/ui.store";
 import { describeError, extractErrorMessage } from "@/lib/extractErrorMessage";
 import Dialog from "@/components/ui/Dialog";
 import Button, { buttonClassName } from "@/components/ui/Button";
+import Checkbox from "@/components/ui/Checkbox";
 import { SettingsNotice, SettingsSection } from "./SettingsLayout";
 import IconButton from "@/components/ui/IconButton";
 
 const REPO = "QingJ01/Pebble";
-const RELEASES_URL = `https://github.com/${REPO}/releases`;
 
 function openUrl(url: string) {
   invoke("open_external_url", { url }).catch((err) => console.warn("Failed to open external URL", err));
@@ -38,6 +40,8 @@ export default function AboutTab() {
   const { t } = useTranslation();
   const [appVersion, setAppVersion] = useState<string>("");
   const [update, setUpdate] = useState<UpdateState>({ status: "idle" });
+  const autoCheckUpdates = useUIStore((s) => s.autoCheckUpdates);
+  const setAutoCheckUpdates = useUIStore((s) => s.setAutoCheckUpdates);
   const [diagnosticLog, setDiagnosticLog] = useState<DiagnosticLogState | null>(null);
   // Keep the last state while the dialog plays its exit animation.
   const diagnosticDialog = useRef<DiagnosticLogState | null>(null);
@@ -46,7 +50,8 @@ export default function AboutTab() {
   const diagnosticClickTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    getVersion().then(setAppVersion).catch(() => setAppVersion("0.3.0"));
+    // No made-up fallback: an unknown version shows as "…".
+    getVersion().then(setAppVersion).catch((err) => console.warn("Failed to read the app version", err));
   }, []);
 
   useEffect(() => () => {
@@ -58,11 +63,9 @@ export default function AboutTab() {
   async function handleCheckUpdate() {
     setUpdate({ status: "checking" });
     try {
-      const info = await invoke<{
-        latest_version: string;
-        release_url: string;
-        is_newer: boolean;
-      }>("check_for_update", { currentVersion: appVersion });
+      // The backend compares with its own version, not this page's.
+      const info = await checkForUpdate();
+      setAppVersion(info.current_version);
       if (info.is_newer) {
         setUpdate({
           status: "available",
@@ -157,7 +160,7 @@ export default function AboutTab() {
           <p style={{ margin: 0 }}>
             {t(
               "about.description",
-              "A local-first desktop email client built with Rust and React. Mail, search index, and attachments stay on your device. No telemetry. Outbound traffic happens only when you use a feature that requires it: mail sync with your provider, translation (sends the selected text to the service you configure), or WebDAV settings backup (runs against the server you provide).",
+              "A local-first desktop email client built with Rust and React. Mail, search index, and attachments stay on your device. No telemetry. Pebble connects only to your mail provider for sync, the translation and AI services you set up, your WebDAV server for settings backup, the servers of external message images you choose to load, and GitHub, which it asks for new versions once a day (you can turn this off under Updates).",
             )}
           </p>
           <p style={{ margin: 0 }}>
@@ -215,6 +218,20 @@ export default function AboutTab() {
             )}
           </div>
         )}
+
+        <div>
+          <Checkbox
+            checked={autoCheckUpdates}
+            onChange={(event) => setAutoCheckUpdates(event.target.checked)}
+            label={t("about.autoCheck", "Check for updates automatically")}
+          />
+          <p className="settings-hint" style={{ margin: "var(--space-1) 0 0" }}>
+            {t(
+              "about.autoCheckHint",
+              "Once a day, Pebble asks GitHub whether a new version is out. Nothing is downloaded or installed by itself.",
+            )}
+          </p>
+        </div>
       </SettingsSection>
 
       <SettingsSection title={t("about.links", "Links")}>

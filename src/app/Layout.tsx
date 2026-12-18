@@ -27,6 +27,7 @@ import { useNotificationOpenNavigation } from "./useNotificationOpenNavigation";
 import { useCloseToBackground } from "./useCloseToBackground";
 import { useTrayI18n } from "./useTrayI18n";
 import { useMailtoOpen } from "./useMailtoOpen";
+import { useAutoUpdateCheck } from "./useAutoUpdateCheck";
 import AppBackground from "./AppBackground";
 import Button from "../components/ui/Button";
 import ErrorDiagnosticsButton from "../components/ErrorDiagnosticsButton";
@@ -95,6 +96,7 @@ export default function Layout() {
   useCloseToBackground();
   useTrayI18n();
   useMailtoOpen();
+  useAutoUpdateCheck();
 
   // Re-register commands when language changes
   useEffect(() => {

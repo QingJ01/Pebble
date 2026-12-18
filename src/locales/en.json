@@ -475,7 +475,7 @@
   "about": {
     "title": "About",
     "version": "Version",
-    "description": "A local-first desktop email client built with Rust and React. Mail, search index, and attachments stay on your device. No telemetry. Outbound traffic happens only when you use a feature that requires it: mail sync with your provider, translation, WebDAV settings backup, external message images you choose to load, or a manual GitHub update check.",
+    "description": "A local-first desktop email client built with Rust and React. Mail, search index, and attachments stay on your device. No telemetry. Pebble connects only to your mail provider for sync, the translation and AI services you set up, your WebDAV server for settings backup, the servers of external message images you choose to load, and GitHub, which it asks for new versions once a day (you can turn this off under Updates).",
     "features": "Supports Gmail, Outlook, IMAP, and POP3 accounts. Includes Kanban board, full-text search, snooze, rules engine, built-in translation, and optional WebDAV settings backup.",
     "license": "Open source under AGPL-3.0 license.",
     "updates": "Updates",
@@ -485,6 +485,9 @@
     "newVersion": "New version available: {{version}}",
     "download": "Download",
     "checkFailed": "Failed to check for updates",
+    "autoCheck": "Check for updates automatically",
+    "autoCheckHint": "Once a day, Pebble asks GitHub whether a new version is out. Nothing is downloaded or installed by itself.",
+    "updateAvailable": "Pebble {{version}} is available",
     "links": "Links",
     "sourceCode": "Source code",
     "reportIssue": "Report an issue",

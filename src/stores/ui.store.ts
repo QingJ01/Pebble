@@ -46,6 +46,7 @@ const REALTIME_PREFERENCE_KEY = "pebble-realtime-mode";
 const REALTIME_PREFERENCES = new Set<RealtimePreference>(["realtime", "balanced", "battery", "manual"]);
 const NOTIFICATIONS_KEY = "pebble-notifications-enabled";
 const KEEP_RUNNING_BACKGROUND_KEY = "pebble-keep-running-background";
+const AUTO_CHECK_UPDATES_KEY = "pebble-auto-check-updates";
 export const BACKGROUND_IMAGE_STORAGE_KEY = "pebble-background-image-settings";
 const BACKGROUND_IMAGE_FITS = new Set<BackgroundImageFit>(["cover", "contain", "repeat"]);
 const DEFAULT_BACKGROUND_IMAGE_FIT: BackgroundImageFit = "cover";
@@ -129,6 +130,11 @@ export function readNotificationsEnabledPreference(): boolean {
   return stored === null ? true : stored === "true";
 }
 
+/** Check GitHub for a new release once a day; on unless turned off. */
+export function readAutoCheckUpdatesPreference(): boolean {
+  return profileLocalStorage.getItem(AUTO_CHECK_UPDATES_KEY) !== "false";
+}
+
 export function readKeepRunningInBackgroundPreference(): boolean {
   const stored = profileLocalStorage.getItem(KEEP_RUNNING_BACKGROUND_KEY);
   return stored === null ? true : stored === "true";
@@ -149,6 +155,7 @@ export function realtimePreferenceToPollInterval(mode: RealtimePreference): numb
 
 const initialRealtimeMode = readRealtimePreference();
 const initialNotificationsEnabled = readNotificationsEnabledPreference();
+const initialAutoCheckUpdates = readAutoCheckUpdatesPreference();
 const initialKeepRunningInBackground = readKeepRunningInBackgroundPreference();
 const initialStartHiddenToTray = readStartHiddenToTrayPreference();
 const initialLanguage = getInitialLanguage();
@@ -187,6 +194,8 @@ interface UIState {
   setKeepRunningInBackground: (enabled: boolean) => void;
   startHiddenToTray: boolean;
   setStartHiddenToTray: (enabled: boolean) => void;
+  autoCheckUpdates: boolean;
+  setAutoCheckUpdates: (enabled: boolean) => void;
   previousView: ActiveView;
   pendingContactId: string | null;
   toggleSidebar: () => void;
@@ -244,6 +253,11 @@ export const useUIStore = create<UIState>((set, get) => ({
   setKeepRunningInBackground: (enabled) => {
     profileLocalStorage.setItem(KEEP_RUNNING_BACKGROUND_KEY, String(enabled));
     set({ keepRunningInBackground: enabled });
+  },
+  autoCheckUpdates: initialAutoCheckUpdates,
+  setAutoCheckUpdates: (enabled) => {
+    profileLocalStorage.setItem(AUTO_CHECK_UPDATES_KEY, String(enabled));
+    set({ autoCheckUpdates: enabled });
   },
   startHiddenToTray: initialStartHiddenToTray,
   setStartHiddenToTray: (enabled) => {

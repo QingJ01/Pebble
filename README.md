@@ -71,7 +71,7 @@ Pebble is a desktop mail client built with Rust, Tauri and React. Your mail, sea
 - Remote images and tracking pixels blocked by default, with one-click **Load images**, **Trust images** or **Trust sender**.
 - HTML mail is sanitized and its CSS confined to the message area.
 - Passwords and OAuth tokens encrypted with a per-device key and never handed to the interface.
-- No telemetry. Network access is limited to mail sync and the optional translation, proxy and WebDAV backup features you configure.
+- No telemetry. Network access is limited to mail sync, the optional translation, proxy and WebDAV backup features you configure, and a daily check of GitHub for new releases (Settings → About, can be turned off).
 
 ### Comfort
 

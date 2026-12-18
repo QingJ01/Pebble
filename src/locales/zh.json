@@ -473,7 +473,7 @@
   "about": {
     "title": "关于",
     "version": "版本",
-    "description": "一款使用 Rust 和 React 构建、本地优先的桌面邮件客户端。邮件、搜索索引和附件都保存在你的设备上，没有遥测。只有在你使用需要联网的功能时才会产生网络请求：与邮件服务商同步、翻译、WebDAV 设置备份、加载你选择显示的邮件外部图片，或手动检查 GitHub 更新。",
+    "description": "一款使用 Rust 和 React 构建、本地优先的桌面邮件客户端。邮件、搜索索引和附件都保存在你的设备上，没有遥测。Pebble 只会连接这些地方：同步邮件时连接你的邮件服务商、你设置的翻译和 AI 服务、用于设置备份的 WebDAV 服务器、你选择加载的邮件外部图片所在的服务器，以及 GitHub（每天查询一次新版本，可在下方「更新」中关闭）。",
     "features": "支持 Gmail、Outlook、IMAP 和 POP3 账户。内置看板、全文搜索、稍后提醒、规则引擎、内置翻译，以及可选的 WebDAV 设置备份。",
     "license": "基于 AGPL-3.0 许可证开源。",
     "updates": "更新",
@@ -483,6 +483,9 @@
     "newVersion": "发现新版本：{{version}}",
     "download": "前往下载",
     "checkFailed": "检查更新失败",
+    "autoCheck": "自动检查更新",
+    "autoCheckHint": "Pebble 每天向 GitHub 查询一次是否有新版本，不会自己下载或安装。",
+    "updateAvailable": "Pebble {{version}} 已发布",
     "links": "链接",
     "sourceCode": "源代码",
     "reportIssue": "反馈问题",
