@@ -11,6 +11,8 @@
 <p align="center">
   <a href="README.md">English</a>
   ·
+  <a href="README.ar.md">العربية</a>
+  ·
   <a href="https://github.com/QingJ01/Pebble/releases">下载</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
