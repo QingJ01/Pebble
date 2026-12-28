@@ -333,13 +333,7 @@ async fn test_api(
     let url = chat_completions_url(endpoint)?;
     let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
     let client = TranslateService::http_client_with_proxy(proxy.as_ref())?;
-    let mut request = client
-        .post(&url)
-        .timeout(Duration::from_secs(30))
-        .json(&test_body(model));
-    if !api_key.is_empty() {
-        request = request.bearer_auth(api_key);
-    }
+    let request = test_request(&client, &url, api_key, model);
     Ok(match request.send().await {
         Ok(response) if response.status().is_success() => Ok(()),
         Ok(response) => {
@@ -350,6 +344,21 @@ async fn test_api(
         }
         Err(error) => Err(network_error(error)),
     })
+}
+
+fn test_request(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    model: &str,
+) -> reqwest::RequestBuilder {
+    let mut request = pebble_translate::llm::model_post(client, url, None)
+        .timeout(Duration::from_secs(30))
+        .json(&test_body(model));
+    if !api_key.is_empty() {
+        request = request.bearer_auth(api_key);
+    }
+    request
 }
 
 /// The test request: small by asking for one word, without `max_tokens`
@@ -375,6 +384,34 @@ pub(crate) fn network_error(error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_model_test_has_its_own_session_and_preserves_auth_and_body() {
+        let client = reqwest::Client::new();
+        let url = "https://opencode.ai/inference/go/openai/v1/chat/completions";
+        let first = test_request(&client, url, "secret", "m").build().unwrap();
+        let second = test_request(&client, url, "secret", "m").build().unwrap();
+        assert_ne!(
+            first.headers()["x-opencode-session"],
+            second.headers()["x-opencode-session"]
+        );
+        assert_eq!(first.headers()["authorization"], "Bearer secret");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(first.body().unwrap().as_bytes().unwrap())
+                .unwrap(),
+            test_body("m")
+        );
+        let local = test_request(
+            &client,
+            "http://localhost:11434/v1/chat/completions",
+            "",
+            "m",
+        )
+        .build()
+        .unwrap();
+        assert!(local.headers().get("authorization").is_none());
+        assert!(local.headers().get("x-opencode-session").is_none());
+    }
 
     #[test]
     fn the_test_request_has_no_token_cap() {

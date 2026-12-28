@@ -367,6 +367,8 @@ pub(crate) fn background_model(state: &AppState) -> Option<OpenAiCompatible> {
         url,
         model,
         api_key,
+        // A fresh instance is created for each background operation.
+        session_id: new_id(),
     })
 }
 
@@ -864,6 +866,21 @@ mod tests {
         })
         .unwrap();
         store_secure_user_data(&state.crypto, &state.store, "agent_model", &bytes).unwrap();
+    }
+
+    #[test]
+    fn background_operations_do_not_share_a_session() {
+        let state = test_state();
+        store_legacy_assistant(&state, "https://opencode.ai/zen/go/v1", "secret", "m");
+        let first = background_model(&state).unwrap();
+        let second = background_model(&state).unwrap();
+        assert!(!first.session_id.is_empty());
+        assert_ne!(first.session_id, second.session_id);
+        assert!(state
+            .store
+            .get_secure_user_data(pebble_store::agent_chat::MODEL_SESSION_KEY)
+            .unwrap()
+            .is_none());
     }
 
     fn store_translate(state: &AppState, config: &TranslateProviderConfig, is_enabled: bool) {

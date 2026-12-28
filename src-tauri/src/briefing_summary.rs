@@ -213,6 +213,7 @@ mod tests {
             url: chat_completions_url(&endpoint).unwrap(),
             model: std::env::var("PEBBLE_EVAL_MODEL").expect("PEBBLE_EVAL_MODEL"),
             api_key: std::env::var("PEBBLE_EVAL_API_KEY").unwrap_or_default(),
+            session_id: pebble_core::new_id(),
         };
         let input = "Important: Dana Li (Acme): Contract needs your signature by Friday\n\
                      Important: Billing: Invoice #2231 overdue\n\

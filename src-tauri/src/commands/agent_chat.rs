@@ -13,12 +13,16 @@ use crate::agent::capabilities::{Capabilities, DraftProposal, FollowUpStarted, M
 use crate::agent::chat::{run_chat, system_prompt, ChatError, Progress};
 use crate::agent::llm::{ChatMessage, Llm, OpenAiCompatible};
 use crate::commands::agent_model::chat_completions_url;
+use crate::commands::encrypted_store::{
+    is_unreadable_settings_error, load_secure_user_data, lock_secure_user_data_key,
+    store_secure_user_data,
+};
 use crate::commands::model_connections::{assistant_target, ModelTarget, Purpose};
 use crate::commands::network::get_global_proxy_raw;
 use crate::events;
 use crate::state::AppState;
 use pebble_core::{new_id, now_timestamp, PebbleError};
-use pebble_store::agent_chat::AgentChatRow;
+use pebble_store::agent_chat::{AgentChatRow, MODEL_SESSION_KEY};
 use pebble_translate::TranslateService;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -33,6 +37,26 @@ pub const CHAT_PROGRESS_EVENT: &str = "agent:chat-progress";
 pub const CHAT_CHANGED_EVENT: &str = "agent:chat-changed";
 /// Activity-log id for Pebble's own assistant.
 pub const ASSISTANT_CLIENT_ID: &str = "assistant";
+
+/// Call while holding MODEL_SESSION_KEY's lock (also held by clear).
+fn model_session_id(
+    crypto: &pebble_crypto::CryptoService,
+    store: &pebble_store::Store,
+) -> CmdResult<String> {
+    match load_secure_user_data(crypto, store, MODEL_SESSION_KEY) {
+        Ok(Some(bytes)) => {
+            return String::from_utf8(bytes)
+                .map_err(|_| PebbleError::Internal("Invalid model session ID".into()))
+        }
+        Ok(None) => {}
+        // A replaced device key must not permanently break the chat.
+        Err(e) if is_unreadable_settings_error(&e) => {}
+        Err(e) => return Err(e),
+    }
+    let id = new_id();
+    store_secure_user_data(crypto, store, MODEL_SESSION_KEY, id.as_bytes())?;
+    Ok(id)
+}
 
 /// What a chat message holds (stored encrypted).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -164,6 +188,7 @@ pub async fn agent_chat_cancel(run_id: String) -> CmdResult<bool> {
 
 #[tauri::command]
 pub async fn agent_chat_clear(state: State<'_, AppState>, app: AppHandle) -> CmdResult<()> {
+    let _session_guard = lock_secure_user_data_key(&state, MODEL_SESSION_KEY).await;
     state.store.clear_agent_chat()?;
     let _ = app.emit(CHAT_CHANGED_EVENT, ());
     Ok(())
@@ -187,10 +212,20 @@ pub async fn agent_chat_send(
     let target = assistant_target(&state, Purpose::Chat)?.ok_or_else(|| {
         PebbleError::Validation("Set up an AI model in Settings → AI & Translation first".into())
     })?;
-    if let ModelTarget::Api { endpoint, .. } = &target {
-        chat_completions_url(endpoint)?;
-    }
+    let go_chat = match &target {
+        ModelTarget::Api { endpoint, .. } => {
+            pebble_translate::llm::is_opencode_go_url(&chat_completions_url(endpoint)?)
+        }
+        ModelTarget::ChatGpt { .. } => false,
+    };
     let scope = chat_scope(state.store.list_accounts()?, account_ids.as_deref())?;
+
+    // Serialise session creation/history capture/question save with clear.
+    let session_guard = if go_chat {
+        Some(lock_secure_user_data_key(&state, MODEL_SESSION_KEY).await)
+    } else {
+        None
+    };
 
     // Context: the conversation so far (before this question).
     let recent = state.store.list_agent_chat(HISTORY_MESSAGES)?;
@@ -238,11 +273,18 @@ pub async fn agent_chat_send(
             model,
         } => {
             let proxy = get_global_proxy_raw(&state.crypto, &state.store)?;
+            let url = chat_completions_url(&endpoint)?;
+            let session_id = if go_chat {
+                model_session_id(&state.crypto, &state.store)?
+            } else {
+                String::new()
+            };
             Box::new(OpenAiCompatible {
                 client: TranslateService::http_client_with_proxy(proxy.as_ref())?,
-                url: chat_completions_url(&endpoint)?,
+                url,
                 model,
                 api_key,
+                session_id,
             })
         }
         // The user's ChatGPT plan (#155): only for what they ask here.
@@ -265,6 +307,7 @@ pub async fn agent_chat_send(
             ..Default::default()
         },
     )?;
+    drop(session_guard);
     let cancel = Arc::new(AtomicBool::new(false));
     if let Ok(mut runs) = runs().lock() {
         runs.insert(run_id.clone(), Arc::clone(&cancel));
@@ -513,6 +556,53 @@ impl Drop for RunGuard {
 mod tests {
     use super::*;
     use pebble_core::{Account, ProviderType};
+
+    #[test]
+    fn model_session_survives_reopen_and_rotates_only_on_clear() {
+        let path = std::env::temp_dir().join(format!("pebble-session-{}.db", new_id()));
+        let crypto = pebble_crypto::CryptoService::from_key([71; 32]);
+        let first = {
+            let store = pebble_store::Store::open(&path).unwrap();
+            let id = model_session_id(&crypto, &store).unwrap();
+            assert_eq!(id, model_session_id(&crypto, &store).unwrap());
+            assert_ne!(
+                store
+                    .get_secure_user_data(MODEL_SESSION_KEY)
+                    .unwrap()
+                    .unwrap(),
+                id.as_bytes()
+            );
+            id
+        };
+        {
+            let store = pebble_store::Store::open(&path).unwrap();
+            assert_eq!(first, model_session_id(&crypto, &store).unwrap());
+            store.clear_agent_chat().unwrap();
+            let second = model_session_id(&crypto, &store).unwrap();
+            assert_ne!(first, second);
+            assert_eq!(second, model_session_id(&crypto, &store).unwrap());
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_turns_share_a_session() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = AppState::new(
+            pebble_store::Store::open_in_memory().unwrap(),
+            pebble_search::TantivySearch::open_in_memory().unwrap(),
+            pebble_crypto::CryptoService::from_key([72; 32]),
+            tx,
+            std::env::temp_dir().join("pebble-session-concurrency-test"),
+        );
+        async fn get(state: &AppState) -> String {
+            let _guard = lock_secure_user_data_key(state, MODEL_SESSION_KEY).await;
+            tokio::task::yield_now().await;
+            model_session_id(&state.crypto, &state.store).unwrap()
+        }
+        let (first, second) = tokio::join!(get(&state), get(&state));
+        assert_eq!(first, second);
+    }
 
     fn account(id: &str, provider: ProviderType) -> Account {
         Account {

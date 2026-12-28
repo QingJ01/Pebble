@@ -5,6 +5,8 @@ use rusqlite::params;
 
 use crate::Store;
 
+pub const MODEL_SESSION_KEY: &str = "agent_chat.model_session";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentChatRow {
     pub id: String,
@@ -69,13 +71,67 @@ impl Store {
     }
 
     pub fn clear_agent_chat(&self) -> Result<usize> {
-        self.with_write(|conn| Ok(conn.execute("DELETE FROM agent_chat", [])?))
+        self.with_write(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let removed = tx.execute("DELETE FROM agent_chat", [])?;
+            tx.execute(
+                "DELETE FROM secure_user_data WHERE key = ?1",
+                [MODEL_SESSION_KEY],
+            )?;
+            tx.commit()?;
+            Ok(removed)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_messages_and_the_session_is_atomic() {
+        let store = Store::open_in_memory().unwrap();
+        store.insert_agent_chat(&row("question", 1)).unwrap();
+        store
+            .set_secure_user_data(MODEL_SESSION_KEY, b"session")
+            .unwrap();
+        store
+            .set_secure_user_data("other-service", b"keep")
+            .unwrap();
+        store
+            .with_write(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_session_delete BEFORE DELETE ON secure_user_data
+                BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.clear_agent_chat().is_err());
+        assert_eq!(store.list_agent_chat(10).unwrap().len(), 1);
+        assert!(store
+            .get_secure_user_data(MODEL_SESSION_KEY)
+            .unwrap()
+            .is_some());
+        store
+            .with_write(|conn| {
+                conn.execute_batch("DROP TRIGGER fail_session_delete")?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.clear_agent_chat().unwrap(), 1);
+        assert!(store
+            .get_secure_user_data(MODEL_SESSION_KEY)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .get_secure_user_data("other-service")
+                .unwrap()
+                .unwrap(),
+            b"keep"
+        );
+    }
 
     fn row(id: &str, at: i64) -> AgentChatRow {
         AgentChatRow {
