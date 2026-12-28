@@ -48,6 +48,7 @@ regex = "1"
 chrono = { version = "0.4.44", default-features = false, features = ["std", "clock"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { workspace = true }
 ts-rs = { workspace = true }
