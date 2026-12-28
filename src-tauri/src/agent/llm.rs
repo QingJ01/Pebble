@@ -129,6 +129,8 @@ pub struct OpenAiCompatible {
     pub url: String,
     pub model: String,
     pub api_key: String,
+    /// Stable across all tool rounds, retries and turns of this conversation.
+    pub session_id: String,
 }
 
 /// Parse a Chat Completions response body into the assistant message.
@@ -162,17 +164,20 @@ impl OpenAiCompatible {
         })
     }
 
-    async fn post(&self, body: &Value) -> Result<ChatMessage, LlmError> {
-        let mut request = self
-            .client
-            .post(&self.url)
-            .timeout(Duration::from_secs(90))
-            .json(body);
+    fn request(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut request =
+            pebble_translate::llm::model_post(&self.client, &self.url, Some(&self.session_id))
+                .timeout(Duration::from_secs(90))
+                .json(body);
         if !self.api_key.is_empty() {
             request = request.bearer_auth(&self.api_key);
         }
+        request
+    }
+
+    async fn post(&self, body: &Value) -> Result<ChatMessage, LlmError> {
         // Errors without the URL: it can carry an account id or a key.
-        let response = request.send().await.map_err(|e| LlmError {
+        let response = self.request(body).send().await.map_err(|e| LlmError {
             status: None,
             message: if e.is_timeout() {
                 "The model didn't answer in time".into()
@@ -253,6 +258,29 @@ impl Llm for OpenAiCompatible {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_rounds_and_fallbacks_keep_the_conversation_id() {
+        let mut llm = client("https://opencode.ai/zen/go/v1/chat/completions".into());
+        llm.api_key = "secret".into();
+        let original = llm.body(&[ChatMessage::user("hello")]);
+        let mut tools = original.clone();
+        tools["tools"] = serde_json::json!([]);
+        let mut quick = original.clone();
+        quick["reasoning_effort"] = "none".into();
+        for body in [tools, original.clone(), quick, original] {
+            let request = llm.request(&body).build().unwrap();
+            assert_eq!(
+                request.headers()["x-opencode-session"].to_str().unwrap(),
+                llm.session_id
+            );
+            assert_eq!(request.headers()["authorization"], "Bearer secret");
+        }
+        llm.url = "http://localhost:11434/v1/chat/completions".into();
+        let request = llm.request(&serde_json::json!({})).build().unwrap();
+        assert!(request.headers().get("x-opencode-session").is_none());
+        assert!(request.headers().get("user-agent").is_none());
+    }
 
     #[test]
     fn parses_text_and_tool_calls_in_both_argument_styles() {
@@ -363,6 +391,7 @@ mod tests {
             url,
             model: "m".into(),
             api_key: String::new(),
+            session_id: pebble_core::new_id(),
         }
     }
 

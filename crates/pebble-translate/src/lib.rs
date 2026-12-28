@@ -14,7 +14,17 @@ pub struct TranslateService;
 
 impl TranslateService {
     pub fn http_client_with_proxy(proxy: Option<&HttpProxyConfig>) -> Result<reqwest::Client> {
-        let mut builder = reqwest::ClientBuilder::new().no_proxy();
+        // reqwest forwards custom headers across redirects. Keep Go session
+        // IDs on the Go inference routes, preserving normal redirects elsewhere.
+        let redirect = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().first().is_some_and(llm::is_go_inference)
+                && !llm::is_go_inference(attempt.url())
+            {
+                return attempt.stop();
+            }
+            reqwest::redirect::Policy::default().redirect(attempt)
+        });
+        let mut builder = reqwest::ClientBuilder::new().no_proxy().redirect(redirect);
         if let Some(proxy) = proxy {
             let uri = proxy.socks5h_uri().map_err(PebbleError::Network)?;
             // Fail here, not on the first request, if the proxy is malformed.

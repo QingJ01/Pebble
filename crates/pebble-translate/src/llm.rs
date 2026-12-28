@@ -3,6 +3,41 @@ use pebble_core::{PebbleError, Result};
 use crate::deeplx::build_segments;
 use crate::types::{LLMMode, TranslateResult};
 
+/// Match normalized inference URLs only, including the legacy Zen alias.
+pub fn is_opencode_go_url(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|url| is_go_inference(&url))
+}
+
+pub(crate) fn is_go_inference(url: &reqwest::Url) -> bool {
+    let path = url.path().trim_end_matches('/');
+    url.scheme() == "https"
+        && url.host_str() == Some("opencode.ai")
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (path.starts_with("/zen/go/") || path.starts_with("/inference/go/"))
+        && (path.ends_with("/chat/completions") || path.ends_with("/responses"))
+}
+
+/// A one-shot test or translation has no ongoing conversation.
+pub fn model_post(
+    client: &reqwest::Client,
+    url: &str,
+    session_id: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let request = client.post(url);
+    if is_opencode_go_url(url) {
+        let id = session_id
+            .map(str::to_owned)
+            .unwrap_or_else(pebble_core::new_id);
+        request
+            .header("x-opencode-session", id)
+            .header("User-Agent", concat!("Pebble/", env!("CARGO_PKG_VERSION")))
+    } else {
+        request
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn translate(
     client: &reqwest::Client,
@@ -36,10 +71,7 @@ pub async fn translate(
         }),
     };
 
-    let resp = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .json(&body)
+    let resp = translation_request(client, &url, api_key, &body)
         .send()
         .await
         .map_err(|e| PebbleError::Translate(format!("LLM request failed: {e}")))?;
@@ -73,6 +105,17 @@ pub async fn translate(
         segments: build_segments(text, &translated),
         translated,
     })
+}
+
+fn translation_request(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    body: &serde_json::Value,
+) -> reqwest::RequestBuilder {
+    model_post(client, url, None)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(body)
 }
 
 /// The API URL for an endpoint written as a base URL (`https://x`), one
@@ -119,6 +162,83 @@ pub fn responses_text(json: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_go_matches_only_the_official_origin_and_routes() {
+        for url in [
+            "https://opencode.ai/zen/go/v1/chat/completions",
+            "https://OPENCODE.AI:443/inference/go/openai/v1/responses",
+        ] {
+            assert!(is_opencode_go_url(url), "{url}");
+        }
+        let client = reqwest::Client::new();
+        for url in [
+            "https://api.openai.com/v1/chat/completions",
+            "http://localhost:11434/v1/chat/completions",
+            "https://opencode.ai.evil.test/zen/go/v1/responses",
+            "https://opencode.ai@evil.test/zen/go/v1/responses",
+            "https://user@opencode.ai/zen/go/v1/responses",
+            "https://evil.test/opencode.ai/zen/go/v1/responses",
+            "https://opencode.ai:444/zen/go/v1/responses",
+            "http://opencode.ai/zen/go/v1/responses",
+            "https://opencode.ai/zen/gopher/v1/responses",
+            "https://opencode.ai/inference/go/v1/models",
+            "https://opencode.ai/inference/go/v1/embeddings",
+            "https://opencode.ai/inference/openai/v1/responses",
+            "https://opencode.ai/zen/go/../v1/responses",
+            "https://opencode.ai/zen/v1/chat/completions",
+        ] {
+            assert!(!is_opencode_go_url(url), "{url}");
+            let request = model_post(&client, url, Some("task-1")).build().unwrap();
+            assert!(request.headers().get("x-opencode-session").is_none());
+            assert!(request.headers().get("user-agent").is_none());
+        }
+    }
+
+    #[test]
+    fn translations_use_independent_ids_in_both_modes_without_changing_the_client() {
+        let client = reqwest::Client::new();
+        let body = serde_json::json!({"model":"m", "input":"hello"});
+        for mode in [LLMMode::Completions, LLMMode::Responses] {
+            for endpoint in [
+                "https://opencode.ai/zen/go/v1",
+                "https://opencode.ai/inference/go/openai/v1",
+            ] {
+                let url = api_url(endpoint, &mode);
+                let first = translation_request(&client, &url, "secret", &body)
+                    .build()
+                    .unwrap();
+                let second = translation_request(&client, &url, "secret", &body)
+                    .build()
+                    .unwrap();
+                let id = &first.headers()["x-opencode-session"];
+                assert!(!id.is_empty());
+                assert_ne!(id, &second.headers()["x-opencode-session"]);
+                assert_eq!(first.headers()["authorization"], "Bearer secret");
+                assert!(first.headers()["user-agent"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("Pebble/"));
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(
+                        first.body().unwrap().as_bytes().unwrap()
+                    )
+                    .unwrap(),
+                    body
+                );
+            }
+        }
+        let request = translation_request(
+            &client,
+            "https://api.openai.com/v1/responses",
+            "secret",
+            &body,
+        )
+        .build()
+        .unwrap();
+        assert!(request.headers().get("x-opencode-session").is_none());
+        assert!(request.headers().get("user-agent").is_none());
+    }
 
     #[test]
     fn urls_accept_a_base_a_v1_base_or_the_full_url() {

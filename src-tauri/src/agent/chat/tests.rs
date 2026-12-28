@@ -449,6 +449,7 @@ async fn live_model_chat() {
         url: crate::commands::agent_model::chat_completions_url(&endpoint).unwrap(),
         model: std::env::var("PEBBLE_EVAL_MODEL").expect("PEBBLE_EVAL_MODEL"),
         api_key: std::env::var("PEBBLE_EVAL_API_KEY").unwrap_or_default(),
+        session_id: pebble_core::new_id(),
     };
     let questions = [
         "What did Dana propose?",
@@ -520,6 +521,7 @@ async fn live_model_follow_up_turn() {
         url: crate::commands::agent_model::chat_completions_url(&endpoint).unwrap(),
         model: std::env::var("PEBBLE_EVAL_MODEL").expect("PEBBLE_EVAL_MODEL"),
         api_key: std::env::var("PEBBLE_EVAL_API_KEY").unwrap_or_default(),
+        session_id: pebble_core::new_id(),
     };
     let (store, search) = fixture();
     let system = || system_prompt("2027-01-18 (Monday)", &["me@work.example".into()]);
