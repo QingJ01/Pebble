@@ -4046,6 +4046,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tauri-winrt-notification 0.7.3",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-appender",
