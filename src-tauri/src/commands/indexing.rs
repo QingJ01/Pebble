@@ -1568,11 +1568,18 @@ mod rule_writeback_tests {
         tx: tokio::sync::mpsc::UnboundedSender<pebble_mail::StoredMessage>,
         outcomes: tokio::sync::mpsc::UnboundedReceiver<(tokio::time::Instant, FlushOutcome)>,
         task: tokio::task::JoinHandle<usize>,
+        /// Holds the database; removed last.
+        _dir: tempfile::TempDir,
     }
 
     impl Indexer {
+        /// The database is a file, as in the app: these tests write mail while
+        /// the indexer reads. Connections to an in-memory database share one
+        /// cache, where such a write fails at once with "table is locked".
         fn start() -> Self {
-            let (store, search, account, folder) = triage_setup("all");
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("pebble.db")).unwrap();
+            let (store, search, account, folder) = triage_setup_in(store, "all");
             let (store, search) = (std::sync::Arc::new(store), std::sync::Arc::new(search));
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let (outcome_tx, outcomes) = tokio::sync::mpsc::unbounded_channel();
@@ -1591,6 +1598,7 @@ mod rule_writeback_tests {
                 tx,
                 outcomes,
                 task,
+                _dir: dir,
             }
         }
 
@@ -1984,7 +1992,10 @@ mod rule_writeback_tests {
     }
 
     fn triage_setup(mode: &str) -> (Store, TantivySearch, Account, Folder) {
-        let store = Store::open_in_memory().unwrap();
+        triage_setup_in(Store::open_in_memory().unwrap(), mode)
+    }
+
+    fn triage_setup_in(store: Store, mode: &str) -> (Store, TantivySearch, Account, Folder) {
         let search = TantivySearch::open_in_memory().unwrap();
         let account = test_account();
         store.insert_account(&account).unwrap();
