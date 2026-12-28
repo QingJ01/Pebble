@@ -1,0 +1,11 @@
+[advisories]
+ignore = [
+    # zbus: a message with an unknown header field can cut a program off from
+    # D-Bus. The zbus 5 and 6 we build are patched. What is left is zbus 4.4.0,
+    # which has no fix: Cargo.lock lists it for keyring 3's optional
+    # `async-secret-service` feature, which we do not enable, so it is never
+    # compiled (`cargo tree --target all -i zbus@4.4.0` prints nothing).
+    # This hides the advisory for every zbus version: do not go below 5.19.1
+    # or 6.9.0. Remove it once keyring no longer brings in zbus 4.
+    "RUSTSEC-2026-0724",
+]
