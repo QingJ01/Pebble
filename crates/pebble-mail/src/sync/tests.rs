@@ -284,6 +284,143 @@ async fn a_failed_commit_removes_the_attachment_files_of_the_whole_batch() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// `message-1` with a stored `report.pdf`, `shared.pdf` (which `message-2`
+/// uses too) and `logo.png`, whose file is lost. Also returns a file outside
+/// the attachments directory that `message-1` refers to.
+fn stored_message_to_repair(root: &Path) -> (Arc<Store>, Message, PathBuf) {
+    let store = test_store_with_message("message-1");
+    let message = store.get_message("message-1").unwrap().unwrap();
+    let files = ["report.pdf", "shared.pdf", "logo.png"].map(|name| test_attachment(name, b"old"));
+    persist_message_attachments(&store, root, "message-1", files.into()).unwrap();
+    std::fs::remove_file(root.join("message-1/logo.png")).unwrap();
+
+    let other = Message {
+        id: "message-2".to_string(),
+        remote_id: "remote-2".to_string(),
+        ..message.clone()
+    };
+    store
+        .insert_message(&other, &["folder-1".to_string()])
+        .unwrap();
+    let outside = root.with_extension("outside");
+    std::fs::write(&outside, b"mine").unwrap();
+    let stored = store.list_attachments_by_message("message-1").unwrap();
+    for (message_id, path) in [
+        ("message-2", root.join("message-1/shared.pdf")),
+        ("message-1", outside.clone()),
+    ] {
+        store
+            .insert_attachment(&pebble_core::Attachment {
+                id: new_id(),
+                message_id: message_id.to_string(),
+                local_path: Some(path.to_string_lossy().into_owned()),
+                ..stored[0].clone()
+            })
+            .unwrap();
+    }
+    (store, message, outside)
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Store `message` again through the single (POP3, Gmail) or batch (IMAP) path.
+async fn store_again(
+    store: &Arc<Store>,
+    root: &Path,
+    message: Message,
+    folder_id: &str,
+    batched: bool,
+) -> bool {
+    let folder_ids = vec![folder_id.to_string()];
+    let attachments = ["report.pdf", "shared.pdf", "logo.png"]
+        .map(|name| test_attachment(name, b"new"))
+        .into();
+    if !batched {
+        return store_new_message_with_attachments_atomically(
+            Arc::clone(store),
+            root.to_path_buf(),
+            message,
+            folder_ids,
+            attachments,
+        )
+        .await
+        .is_ok();
+    }
+    let batch = vec![NewMessage {
+        message,
+        folder_ids,
+        attachments,
+        remote_size: 0,
+        context: (),
+    }];
+    let outcomes = store_new_messages(store, root, batch, &mut WrittenIds::default()).await;
+    outcomes[0].result.is_ok()
+}
+
+#[tokio::test]
+async fn storing_a_message_again_removes_only_its_own_replaced_files() {
+    for batched in [false, true] {
+        let root = std::env::temp_dir().join(format!("pebble-attachment-test-{}", new_id()));
+        let (store, message, outside) = stored_message_to_repair(&root);
+
+        assert!(store_again(&store, &root, message, "folder-1", batched).await);
+
+        assert_eq!(
+            file_names(&root.join("message-1")),
+            ["logo.png", "report_1.pdf", "shared.pdf", "shared_1.pdf"],
+            "batched: {batched}"
+        );
+        assert_eq!(
+            std::fs::read(root.join("message-1/shared.pdf")).unwrap(),
+            b"old"
+        );
+        let stored = store.list_attachments_by_message("message-1").unwrap();
+        assert_eq!(stored.len(), 3);
+        for attachment in stored {
+            assert_eq!(
+                std::fs::read(attachment.local_path.unwrap()).unwrap(),
+                b"new"
+            );
+        }
+        assert!(outside.exists(), "not a file Pebble stored");
+        let _ = std::fs::remove_file(outside);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_replacement_keeps_the_files_the_message_had() {
+    for batched in [false, true] {
+        let root = std::env::temp_dir().join(format!("pebble-attachment-test-{}", new_id()));
+        let (store, message, outside) = stored_message_to_repair(&root);
+
+        assert!(!store_again(&store, &root, message, "missing-folder", batched).await);
+
+        assert_eq!(
+            file_names(&root.join("message-1")),
+            ["report.pdf", "shared.pdf"],
+            "batched: {batched}"
+        );
+        assert_eq!(
+            store
+                .list_attachments_by_message("message-1")
+                .unwrap()
+                .len(),
+            4,
+            "the old rows are rolled back"
+        );
+        let _ = std::fs::remove_file(outside);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 #[test]
 fn message_batches_are_bounded_by_count_and_bytes() {
     let store = test_store_with_message("message-1");

@@ -72,7 +72,8 @@ impl<T> MessageBatcher<T> {
 
 /// Store `batch` in one transaction and return one outcome per message, in
 /// order. A message that fails does not affect the others, and leaves no
-/// attachment files. When the transaction as a whole fails, no message is
+/// attachment files. One that replaces a stored message removes the files it
+/// had. When the transaction as a whole fails, no message is
 /// stored and `observer` is left as it was.
 ///
 /// Staging, writing and cleaning up run in one blocking task, so a sync
@@ -136,13 +137,17 @@ fn stage_and_store(
     observer: &mut impl MessageBatchObserver,
 ) -> Result<Vec<StoreResult>> {
     let mut writes = Vec::with_capacity(messages.len());
+    // For each of `writes`, the files its message had before.
+    let mut replaced = Vec::with_capacity(messages.len());
     // One entry per message: why staging failed, or `None` when it is in `writes`.
     let mut staging_errors = Vec::with_capacity(messages.len());
     for (mut write, attachments) in messages {
+        let previous = stored_attachment_files(store, attachments_root, &write.message.id);
         match stage_message_attachments(attachments_root, &write.message.id, attachments) {
             Ok(attachments) => {
                 write.attachments = attachments;
                 writes.push(write);
+                replaced.push(previous);
                 staging_errors.push(None);
             }
             Err(error) => staging_errors.push(Some(error.to_string())),
@@ -158,18 +163,23 @@ fn stage_and_store(
             return Err(error);
         }
     };
-    let mut written = writes.into_iter().zip(results);
+    let mut written = writes.into_iter().zip(replaced).zip(results);
     Ok(staging_errors
         .into_iter()
         .filter_map(|staging_error| match staging_error {
             Some(error) => Some(Err(error)),
-            None => written.next().map(|(write, result)| match result {
-                Ok(()) => Ok((write.message, write.folder_ids)),
-                Err(error) => {
-                    cleanup_staged_attachment_files(&write.attachments);
-                    Err(error.to_string())
-                }
-            }),
+            None => written
+                .next()
+                .map(|((write, previous), result)| match result {
+                    Ok(()) => {
+                        remove_replaced_attachment_files(store, &previous);
+                        Ok((write.message, write.folder_ids))
+                    }
+                    Err(error) => {
+                        cleanup_staged_attachment_files(&write.attachments);
+                        Err(error.to_string())
+                    }
+                }),
         })
         .collect())
 }
