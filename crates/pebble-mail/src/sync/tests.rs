@@ -305,15 +305,21 @@ fn stored_message_to_repair(root: &Path) -> (Arc<Store>, Message, PathBuf) {
     let outside = root.with_extension("outside");
     std::fs::write(&outside, b"mine").unwrap();
     let stored = store.list_attachments_by_message("message-1").unwrap();
+    // As stored: a path joined here could use other separators on Windows.
+    let shared = stored
+        .iter()
+        .filter_map(|attachment| attachment.local_path.clone())
+        .find(|path| path.ends_with("shared.pdf"))
+        .unwrap();
     for (message_id, path) in [
-        ("message-2", root.join("message-1/shared.pdf")),
-        ("message-1", outside.clone()),
+        ("message-2", shared),
+        ("message-1", outside.to_string_lossy().into_owned()),
     ] {
         store
             .insert_attachment(&pebble_core::Attachment {
                 id: new_id(),
                 message_id: message_id.to_string(),
-                local_path: Some(path.to_string_lossy().into_owned()),
+                local_path: Some(path),
                 ..stored[0].clone()
             })
             .unwrap();
