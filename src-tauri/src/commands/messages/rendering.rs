@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use pebble_core::{Message, PebbleError, PrivacyMode, RenderedHtml, TrustType};
+use pebble_core::{normalize_cid, Message, PebbleError, PrivacyMode, RenderedHtml, TrustType};
 use pebble_privacy::PrivacyGuard;
 use pebble_store::Store;
 use std::{collections::HashMap, path::Path};
@@ -53,34 +53,21 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Key for matching a `cid:` reference to a Content-ID: angle brackets and
-/// whitespace dropped, %XX escapes decoded (cid URLs may be URL-encoded, RFC
-/// 2392) and case folded, since mailers disagree on both.
-fn normalize_cid(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches(['<', '>']).trim();
-    let bytes = trimmed.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
-            if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                decoded.push(value);
-                i += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&decoded).to_lowercase()
-}
-
 fn resolve_inline_images(
     store: &Store,
     root: &Path,
     message_id: &str,
     rendered: &mut RenderedHtml,
+) -> Result<(), PebbleError> {
+    resolve_inline_images_with(root, rendered, || {
+        store.list_attachments_by_message(message_id)
+    })
+}
+
+fn resolve_inline_images_with(
+    root: &Path,
+    rendered: &mut RenderedHtml,
+    mut attachments: impl FnMut() -> Result<Vec<pebble_core::Attachment>, PebbleError>,
 ) -> Result<(), PebbleError> {
     if !rendered.html.to_ascii_lowercase().contains("cid:") {
         return Ok(());
@@ -89,47 +76,64 @@ fn resolve_inline_images(
         return Ok(());
     };
     let mut images = HashMap::new();
-    let mut total_size = 0;
-    for attachment in store.list_attachments_by_message(message_id)? {
-        let Some(cid) = attachment.content_id else {
-            continue;
-        };
-        let declared = normalize_image_mime(&attachment.mime_type);
-        // Declared SVG or another non-raster image type: never inlined. Generic
-        // types (octet-stream…) are decided from the bytes below.
-        if declared.starts_with("image/") && !INLINE_IMAGE_TYPES.contains(&declared.as_str()) {
-            continue;
+    // Sync may replace attachment rows and then unlink the old files after
+    // our SELECT. Retry from a fresh snapshot once before dropping a CID.
+    // This only reads local files; unresolved CIDs never fall back to URLs.
+    for _ in 0..2 {
+        images.clear();
+        let mut total_size = 0;
+        let mut unavailable = false;
+        for attachment in attachments()? {
+            let Some(cid) = attachment.content_id else {
+                continue;
+            };
+            let declared = normalize_image_mime(&attachment.mime_type);
+            // Declared SVG or another non-raster image type: never inlined. Generic
+            // types (octet-stream…) are decided from the bytes below.
+            if declared.starts_with("image/") && !INLINE_IMAGE_TYPES.contains(&declared.as_str()) {
+                continue;
+            }
+            let Some(path) = attachment.local_path else {
+                unavailable = true;
+                continue;
+            };
+            let Ok(path) = Path::new(&path).canonicalize() else {
+                unavailable = true;
+                continue;
+            };
+            if !path.starts_with(&root) {
+                continue;
+            }
+            let Ok(metadata) = path.metadata() else {
+                unavailable = true;
+                continue;
+            };
+            if !metadata.is_file()
+                || metadata.len() > 10 * 1024 * 1024
+                || total_size + metadata.len() > 20 * 1024 * 1024
+            {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else {
+                unavailable = true;
+                continue;
+            };
+            let mime = if INLINE_IMAGE_TYPES.contains(&declared.as_str()) {
+                declared.as_str()
+            } else if let Some(sniffed) = sniff_image_mime(&bytes) {
+                sniffed
+            } else {
+                continue;
+            };
+            total_size += bytes.len() as u64;
+            images.insert(
+                normalize_cid(&cid),
+                format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+            );
         }
-        let Some(path) = attachment.local_path else {
-            continue;
-        };
-        let Ok(path) = Path::new(&path).canonicalize() else {
-            continue;
-        };
-        if !path.starts_with(&root) {
-            continue;
+        if !unavailable {
+            break;
         }
-        let Ok(metadata) = path.metadata() else {
-            continue;
-        };
-        if metadata.len() > 10 * 1024 * 1024 || total_size + metadata.len() > 20 * 1024 * 1024 {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(path) else {
-            continue;
-        };
-        let mime = if INLINE_IMAGE_TYPES.contains(&declared.as_str()) {
-            declared.as_str()
-        } else if let Some(sniffed) = sniff_image_mime(&bytes) {
-            sniffed
-        } else {
-            continue;
-        };
-        total_size += bytes.len() as u64;
-        images.insert(
-            normalize_cid(&cid),
-            format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
-        );
     }
     let mut expanded_bytes = 0;
     rendered.html = lol_html::rewrite_str(
@@ -370,6 +374,97 @@ mod tests {
             2,
             "non-images are never inlined"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cid_render_retries_a_snapshot_whose_file_was_replaced_by_sync() {
+        let (store, message) = store_with_trusted_sender(TrustType::Images);
+        let root = std::env::temp_dir().join(format!("pebble-cid-race-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("new.png");
+        std::fs::write(&path, b"new-image").unwrap();
+        let current = pebble_core::Attachment {
+            id: new_id(),
+            message_id: message.id.clone(),
+            filename: "new.png".into(),
+            mime_type: "image/png".into(),
+            size: 9,
+            local_path: Some(path.to_string_lossy().into_owned()),
+            content_id: Some("logo".into()),
+            is_inline: true,
+        };
+        let old_path = root.join("old.png");
+        std::fs::write(&old_path, b"old-image").unwrap();
+        let mut old = current.clone();
+        old.id = new_id();
+        old.local_path = Some(old_path.to_string_lossy().into_owned());
+        store.insert_attachment(&old).unwrap();
+        let mut first = PrivacyGuard::new().render_safe_html(
+            r#"<img src="cid:logo" width="120" height="60">"#,
+            &PrivacyMode::Strict,
+        );
+        resolve_inline_images(&store, &root, &message.id, &mut first).unwrap();
+        assert!(first.html.contains("data:image/png;base64,b2xkLWltYWdl"));
+        let folders = store.get_message_folder_ids(&message.id).unwrap();
+        let mut reads = 0;
+        let mut rendered = PrivacyGuard::new().render_safe_html(
+            r#"<img src="cid:logo" width="120" height="60"><img src="https://remote.invalid/photo.png">"#,
+            &PrivacyMode::Strict);
+        resolve_inline_images_with(&root, &mut rendered, || {
+            reads += 1;
+            let snapshot = store.list_attachments_by_message(&message.id)?;
+            if reads == 1 {
+                // Interleave the actual sync commit + obsolete-file cleanup
+                // between the renderer's SELECT and its read of that path.
+                store.replace_message_with_attachments(
+                    &message,
+                    &folders,
+                    std::slice::from_ref(&current),
+                )?;
+                std::fs::remove_file(&old_path).unwrap();
+            }
+            Ok(snapshot)
+        })
+        .unwrap();
+        assert!(rendered.html.contains("data:image/png;base64,bmV3LWltYWdl"));
+        assert_eq!(reads, 2);
+        assert!(!rendered.html.contains(" src=\"https://"));
+        assert_eq!(rendered.images_blocked, 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn permanently_missing_cid_files_have_a_bounded_local_only_retry() {
+        let root = std::env::temp_dir().join(format!("pebble-cid-missing-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for local_path in [
+            None,
+            Some(root.join("missing.png").to_string_lossy().into_owned()),
+        ] {
+            let attachment = pebble_core::Attachment {
+                id: new_id(),
+                message_id: "message".into(),
+                filename: "logo.png".into(),
+                mime_type: "image/png".into(),
+                size: 9,
+                local_path,
+                content_id: Some("logo".into()),
+                is_inline: true,
+            };
+            let mut rendered = PrivacyGuard::new().render_safe_html(
+                r#"<img src="cid:logo" width="120" height="60">"#,
+                &PrivacyMode::Strict,
+            );
+            let mut reads = 0;
+            resolve_inline_images_with(&root, &mut rendered, || {
+                reads += 1;
+                Ok(vec![attachment.clone()])
+            })
+            .unwrap();
+            assert_eq!(reads, 2);
+            assert!(!rendered.html.contains("src="));
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

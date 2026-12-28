@@ -860,3 +860,95 @@ fn prepared_send_rolls_back_message_and_attachments_when_op_insert_fails() {
         .is_empty());
     assert!(store.list_pending_mail_ops(&account.id).unwrap().is_empty());
 }
+
+#[test]
+fn attachment_repair_detects_null_deleted_and_directory_paths_with_partial_rows() {
+    let store = Store::open_in_memory().unwrap();
+    let account = make_account();
+    let other = make_account();
+    let inbox = make_folder(&account.id, "INBOX", FolderRole::Inbox, 0);
+    let archive = make_folder(&account.id, "Archive", FolderRole::Archive, 1);
+    store.insert_account(&account).unwrap();
+    store.insert_account(&other).unwrap();
+    store.insert_folder(&inbox).unwrap();
+    store.insert_folder(&archive).unwrap();
+    let mut message = make_message(&account.id, "42");
+    message.has_attachments = true;
+    store
+        .insert_message(&message, std::slice::from_ref(&inbox.id))
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let good = root.path().join("good.png");
+    let lost = root.path().join("lost.png");
+    std::fs::write(&good, b"good").unwrap();
+    std::fs::write(&lost, b"lost").unwrap();
+    for (id, path) in [
+        ("good", Some(&good)),
+        ("lost", Some(&lost)),
+        ("null", None),
+        ("directory", Some(&root.path().to_path_buf())),
+    ] {
+        store
+            .insert_attachment(&Attachment {
+                id: id.into(),
+                message_id: message.id.clone(),
+                filename: format!("{id}.png"),
+                mime_type: "image/png".into(),
+                size: 4,
+                local_path: path.map(|p| p.to_string_lossy().into_owned()),
+                content_id: Some(id.into()),
+                is_inline: true,
+            })
+            .unwrap();
+    }
+    let ids = ["42".to_string()];
+    assert_eq!(
+        store
+            .get_incomplete_attachment_message_map_by_remote_ids(&account.id, Some(&inbox.id), &ids)
+            .unwrap()
+            .get("42"),
+        Some(&message.id)
+    );
+    assert!(store
+        .get_incomplete_attachment_message_map_by_remote_ids(&other.id, None, &ids)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .get_incomplete_attachment_message_map_by_remote_ids(&account.id, Some(&archive.id), &ids)
+        .unwrap()
+        .is_empty());
+    store
+        .with_write(|conn| {
+            conn.execute(
+                "DELETE FROM attachments WHERE id IN ('null', 'directory')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(store
+        .get_incomplete_attachment_message_map_by_remote_ids(&account.id, None, &ids)
+        .unwrap()
+        .is_empty());
+    std::fs::remove_file(lost).unwrap();
+    assert_eq!(
+        store
+            .get_incomplete_attachment_message_map_by_remote_ids(&account.id, None, &ids)
+            .unwrap()
+            .get("42"),
+        Some(&message.id)
+    );
+    store
+        .with_write(|conn| {
+            conn.execute(
+                "UPDATE messages SET body_state = 'header_only' WHERE id = ?1",
+                [&message.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(store
+        .get_incomplete_attachment_message_map_by_remote_ids(&account.id, None, &ids)
+        .unwrap()
+        .is_empty());
+}

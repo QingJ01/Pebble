@@ -4104,6 +4104,7 @@ dependencies = [
  "async-trait",
  "futures",
  "lettre",
+ "lol_html",
  "mail-parser",
  "native-tls",
  "pebble-core",

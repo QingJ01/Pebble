@@ -1103,3 +1103,73 @@ fn gmail_history_label_failures_keep_cursor_for_retry() {
     assert!(!can_advance_gmail_cursor(1));
     assert!(can_advance_gmail_cursor(0));
 }
+
+#[tokio::test]
+async fn gmail_attachment_repair_keeps_local_identity_flags_and_folders() {
+    let store = prepare_gmail_sync_store(0, 0);
+    let mut current = gmail_test_message("kept-local", "remote-inline");
+    current.has_attachments = true;
+    current.created_at = 123;
+    current.body_html_raw = "<img src='cid:logo'>".into();
+    store
+        .insert_message(&current, &["gmail-inbox".into(), "gmail-projects".into()])
+        .unwrap();
+    store
+        .insert_attachment(&pebble_core::Attachment {
+            id: new_id(),
+            message_id: current.id.clone(),
+            filename: "logo.png".into(),
+            mime_type: "image/png".into(),
+            size: 3,
+            local_path: None,
+            content_id: Some("logo".into()),
+            is_inline: true,
+        })
+        .unwrap();
+    let worker = gmail_test_worker(Arc::clone(&store), "http://127.0.0.1:1".into());
+    let mut incoming = current.clone();
+    incoming.id = "new-parse-id".into();
+    incoming.is_read = false;
+    incoming.is_starred = false;
+    incoming.created_at = 999;
+    let fetched = GmailFetchedMessage {
+        message: incoming,
+        visible_label_ids: vec!["INBOX".into()],
+        signals: Default::default(),
+        attachments: vec![crate::parser::AttachmentData {
+            meta: crate::parser::AttachmentMeta {
+                filename: "logo.png".into(),
+                mime_type: "image/png".into(),
+                size: 3,
+                content_id: Some("logo".into()),
+                is_inline: true,
+            },
+            data: b"png".to_vec(),
+        }],
+    };
+    worker
+        .store_fetched_message(
+            fetched,
+            "gmail-inbox",
+            &HashMap::from([("INBOX".into(), "gmail-inbox".into())]),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(store.get_message("new-parse-id").unwrap().is_none());
+    let repaired = store.get_message(&current.id).unwrap().unwrap();
+    assert!(repaired.is_read);
+    assert!(repaired.is_starred);
+    assert_eq!(repaired.created_at, 123);
+    assert!(store
+        .get_message_folder_ids(&current.id)
+        .unwrap()
+        .contains(&"gmail-projects".into()));
+    let attachments = store.list_attachments_by_message(&current.id).unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(
+        std::fs::read(attachments[0].local_path.as_ref().unwrap()).unwrap(),
+        b"png"
+    );
+    let _ = std::fs::remove_dir_all(worker.base.attachments_dir);
+}

@@ -85,6 +85,41 @@ struct GraphMessage {
     categories: Option<Vec<String>>,
 }
 
+/// Graph excludes inline files from hasAttachments. Only image sources
+/// matter here: quoted text and remote URLs can also contain "cid:".
+/// A parse error leaves the attachment set unknown, so the caller fetches it.
+pub(crate) fn inline_image_cids(html: &str) -> Option<HashSet<String>> {
+    let mut ids = HashSet::new();
+    if !html
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"cid:"))
+    {
+        return Some(ids);
+    }
+    let mut parser = lol_html::HtmlRewriter::new(
+        lol_html::Settings {
+            element_content_handlers: vec![lol_html::element!("img[src]", |el| {
+                if let Some(src) = el.get_attribute("src") {
+                    let src = src.trim();
+                    if src.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("cid:")) {
+                        let id = pebble_core::normalize_cid(&src[4..]);
+                        if !id.is_empty() {
+                            ids.insert(id);
+                        }
+                    }
+                }
+                Ok(())
+            })],
+            ..Default::default()
+        },
+        |_: &[u8]| {},
+    );
+    parser.write(html.as_bytes()).ok()?;
+    parser.end().ok()?;
+    Some(ids)
+}
+
 pub struct OutlookDeltaPage {
     pub messages: Vec<Message>,
     pub deleted_remote_ids: Vec<String>,
@@ -998,7 +1033,6 @@ impl OutlookProvider {
             .map(|s| s == "flagged")
             .unwrap_or(false);
         let is_draft = gm.is_draft.unwrap_or(false);
-        let has_attachments = gm.has_attachments.unwrap_or(false);
 
         let date = gm
             .received_date_time
@@ -1019,6 +1053,11 @@ impl OutlookProvider {
                 }
             })
             .unwrap_or_default();
+
+        // Graph's hasAttachments excludes inline-only mail. Keep CID parts
+        // in the attachment lifecycle on initial sync AND on delta updates.
+        let has_attachments = gm.has_attachments.unwrap_or(false)
+            || !inline_image_cids(&body_html_raw).is_some_and(|ids| ids.is_empty());
 
         Message {
             id: new_id(),
@@ -1292,7 +1331,7 @@ impl OutlookProvider {
 
     /// Fetch all file attachments for a message via Graph API.
     /// Returns parsed `AttachmentData` suitable for `persist_message_attachments`.
-    /// Inline and non-file attachments (itemAttachment, referenceAttachment) are skipped.
+    /// Inline file attachments are included; item/reference attachments are skipped.
     async fn list_graph_attachment_items(
         &self,
         remote_id: &str,
@@ -1897,6 +1936,32 @@ mod tests {
             "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=next"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn cid_text_and_remote_query_parameters_are_not_inline_images() {
+        let html =
+            r#"<p>cid:sample</p><img src="https://example.org/?id=cid:logo"><img src="cid:">"#;
+        assert!(inline_image_cids(html).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_only_graph_mail_keeps_attachments_on_initial_and_read_delta() {
+        let mut complete = complete_delta_message("inline-only");
+        complete["hasAttachments"] = serde_json::json!(false);
+        complete["body"]["content"] = serde_json::json!("<IMG SRC='CID:logo'>");
+        for value in [
+            complete.clone(),
+            serde_json::json!({"id": "inline-only", "isRead": true}),
+        ] {
+            let page = resolve_outlook_delta_page(delta_list(vec![value]), "account-1", |_| {
+                std::future::ready(Ok(Some(complete.clone())))
+            })
+            .await
+            .unwrap();
+            assert!(page.messages[0].has_attachments);
+            assert!(page.messages[0].body_html_raw.contains("CID:logo"));
+        }
     }
 
     #[test]

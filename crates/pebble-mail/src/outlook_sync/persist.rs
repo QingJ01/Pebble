@@ -102,19 +102,38 @@ impl OutlookSyncWorker {
         LFut: Future<Output = Result<Option<Vec<crate::parser::AttachmentMeta>>>>,
     {
         let store = &self.base.store;
-        // A file in a draft can be replaced by another of the same name and
-        // size.
-        if message.is_draft
-            || !matches!(store.get_message(local_id), Ok(Some(current)) if !current.is_draft)
-        {
+        let Ok(Some(current)) = store.get_message(local_id) else {
+            return false;
+        };
+        if message.is_draft || current.is_draft {
             return false;
         }
         let Ok(stored) = store.list_attachments_by_message(local_id) else {
             return false;
         };
+        // The Graph metadata projection omits Content-ID. Only reuse inline
+        // files for an unchanged body whose references we can still resolve.
+        let Some(mut cids) = crate::provider::outlook::inline_image_cids(&message.body_html_raw)
+        else {
+            return false;
+        };
+        if !cids.is_empty() {
+            if current.body_html_raw != message.body_html_raw {
+                return false;
+            }
+            for id in stored.iter().filter_map(|a| a.content_id.as_deref()) {
+                cids.remove(&pebble_core::normalize_cid(id));
+            }
+            if !cids.is_empty() {
+                return false;
+            }
+        }
         let on_disk = |attachment: &Attachment| {
             let path = attachment.local_path.as_deref();
-            path.is_some_and(|path| std::path::Path::new(path).is_file())
+            path.is_some_and(|path| {
+                std::path::Path::new(path).is_file()
+                    && (attachment.content_id.is_none() || std::fs::File::open(path).is_ok())
+            })
         };
         if !stored.iter().all(on_disk) {
             return false;

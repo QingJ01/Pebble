@@ -210,4 +210,34 @@ describe("useMessageLoader", () => {
     act(() => revalidateMessage("message-1"));
     await waitFor(() => expect(result.current.message).toBeNull());
   });
+  it("reopening replaces cached CID HTML with the newly resolved local data", async () => {
+    const first = '<img src="data:image/png;base64,b2xk">';
+    const refreshed = '<img src="data:image/png;base64,bmV3">';
+    vi.mocked(getMessageWithHtml)
+      .mockResolvedValueOnce([makeMessage(), makeRendered(first)])
+      .mockResolvedValueOnce([makeMessage({ id: "message-2" }), makeRendered()])
+      .mockResolvedValueOnce([makeMessage(), makeRendered(refreshed)]);
+    const { result, rerender } = renderHook(({ id }) => useMessageLoader(id, "Strict"),
+      { initialProps: { id: "message-1" } });
+    await waitFor(() => expect(result.current.rendered?.html).toContain("b2xk"));
+    rerender({ id: "message-2" });
+    await waitFor(() => expect(result.current.message?.id).toBe("message-2"));
+    rerender({ id: "message-1" });
+    await waitFor(() => expect(result.current.rendered?.html).toContain("bmV3"));
+    expect(result.current.rendered?.html).not.toContain("b2xk");
+  });
+
+  it("does not reuse LoadOnce remote HTML when a message is reopened in Strict", async () => {
+    vi.mocked(getMessageWithHtml)
+      .mockResolvedValueOnce([makeMessage(), makeRendered('<img src="https://remote.invalid/image">')])
+      .mockResolvedValueOnce([makeMessage(), makeRendered('<img src="data:image/png;base64,cG5n">')]);
+    const first = renderHook(() => useMessageLoader("message-1", "LoadOnce"));
+    await waitFor(() => expect(first.result.current.rendered?.html).toContain("https://"));
+    first.unmount();
+    const reopened = renderHook(() => useMessageLoader("message-1", "Strict"));
+    expect(reopened.result.current.rendered).toBeNull();
+    await waitFor(() => expect(reopened.result.current.rendered?.html).toContain("data:image/png"));
+    expect(getMessageWithHtml).toHaveBeenLastCalledWith("message-1", "Strict");
+  });
+
 });
