@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 pub mod error;
 pub mod signals;
 pub mod snippet;
@@ -32,4 +34,39 @@ pub fn normalize_cid(raw: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&decoded).to_lowercase()
+}
+
+/// Content-IDs of the images `html` shows, normalized. Only image sources
+/// count: quoted text and remote URLs can also contain "cid:". `None` when
+/// the HTML could not be parsed.
+pub fn inline_image_cids(html: &str) -> Option<HashSet<String>> {
+    let mut ids = HashSet::new();
+    if !html
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"cid:"))
+    {
+        return Some(ids);
+    }
+    let mut parser = lol_html::HtmlRewriter::new(
+        lol_html::Settings {
+            element_content_handlers: vec![lol_html::element!("img[src]", |el| {
+                if let Some(src) = el.get_attribute("src") {
+                    let src = src.trim();
+                    if src.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("cid:")) {
+                        let id = normalize_cid(&src[4..]);
+                        if !id.is_empty() {
+                            ids.insert(id);
+                        }
+                    }
+                }
+                Ok(())
+            })],
+            ..Default::default()
+        },
+        |_: &[u8]| {},
+    );
+    parser.write(html.as_bytes()).ok()?;
+    parser.end().ok()?;
+    Some(ids)
 }

@@ -4072,6 +4072,7 @@ name = "pebble-core"
 version = "0.3.1"
 dependencies = [
  "async-trait",
+ "lol_html",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4105,7 +4106,6 @@ dependencies = [
  "async-trait",
  "futures",
  "lettre",
- "lol_html",
  "mail-parser",
  "native-tls",
  "pebble-core",

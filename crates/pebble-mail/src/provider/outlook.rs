@@ -85,41 +85,6 @@ struct GraphMessage {
     categories: Option<Vec<String>>,
 }
 
-/// Graph excludes inline files from hasAttachments. Only image sources
-/// matter here: quoted text and remote URLs can also contain "cid:".
-/// A parse error leaves the attachment set unknown, so the caller fetches it.
-pub(crate) fn inline_image_cids(html: &str) -> Option<HashSet<String>> {
-    let mut ids = HashSet::new();
-    if !html
-        .as_bytes()
-        .windows(4)
-        .any(|w| w.eq_ignore_ascii_case(b"cid:"))
-    {
-        return Some(ids);
-    }
-    let mut parser = lol_html::HtmlRewriter::new(
-        lol_html::Settings {
-            element_content_handlers: vec![lol_html::element!("img[src]", |el| {
-                if let Some(src) = el.get_attribute("src") {
-                    let src = src.trim();
-                    if src.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("cid:")) {
-                        let id = pebble_core::normalize_cid(&src[4..]);
-                        if !id.is_empty() {
-                            ids.insert(id);
-                        }
-                    }
-                }
-                Ok(())
-            })],
-            ..Default::default()
-        },
-        |_: &[u8]| {},
-    );
-    parser.write(html.as_bytes()).ok()?;
-    parser.end().ok()?;
-    Some(ids)
-}
-
 pub struct OutlookDeltaPage {
     pub messages: Vec<Message>,
     pub deleted_remote_ids: Vec<String>,
@@ -1057,7 +1022,7 @@ impl OutlookProvider {
         // Graph's hasAttachments excludes inline-only mail. Keep CID parts
         // in the attachment lifecycle on initial sync AND on delta updates.
         let has_attachments = gm.has_attachments.unwrap_or(false)
-            || !inline_image_cids(&body_html_raw).is_some_and(|ids| ids.is_empty());
+            || !pebble_core::inline_image_cids(&body_html_raw).is_some_and(|ids| ids.is_empty());
 
         Message {
             id: new_id(),
@@ -1942,7 +1907,7 @@ mod tests {
     fn cid_text_and_remote_query_parameters_are_not_inline_images() {
         let html =
             r#"<p>cid:sample</p><img src="https://example.org/?id=cid:logo"><img src="cid:">"#;
-        assert!(inline_image_cids(html).unwrap().is_empty());
+        assert!(pebble_core::inline_image_cids(html).unwrap().is_empty());
     }
 
     #[tokio::test]

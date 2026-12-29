@@ -116,7 +116,7 @@ impl OutlookSyncWorker {
         // same there. An image that is not stored is no reason to download
         // again: if the list is the same, the server does not have it either
         // (a reply often quotes images that were not sent along).
-        match crate::provider::outlook::inline_image_cids(&message.body_html_raw) {
+        match pebble_core::inline_image_cids(&message.body_html_raw) {
             Some(cids) if cids.is_empty() => {}
             Some(_) if current.body_html_raw == message.body_html_raw => {}
             _ => return false,

@@ -1,4 +1,4 @@
-use super::batch::insert_attachment_rows;
+use super::batch::{insert_attachment_rows, mark_attachments_checked};
 use super::*;
 
 /// A message whose body is still to be downloaded.
@@ -98,6 +98,9 @@ fn write_body(conn: &rusqlite::Connection, body: &BodyWrite, now: i64) -> Result
     }
     write_body_text(conn, &body.message_id, &body.body_text, &body.body_html_raw)?;
     insert_attachment_rows(conn, &body.message_id, &body.attachments)?;
+    if body.has_attachments {
+        mark_attachments_checked(conn, &body.message_id)?;
+    }
     conn.prepare_cached("DELETE FROM pending_bodies WHERE message_id = ?1")?
         .execute(params![body.message_id])?;
     // The search document lacks the body until it is written again.

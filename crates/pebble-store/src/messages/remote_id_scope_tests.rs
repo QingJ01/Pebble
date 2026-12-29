@@ -952,3 +952,112 @@ fn attachment_repair_detects_null_deleted_and_directory_paths_with_partial_rows(
         .unwrap()
         .is_empty());
 }
+
+/// A message as an older version could leave it: `report.pdf` is stored, but
+/// the logo its HTML shows has no attachment row.
+fn store_with_missing_logo_row(html: &str) -> (Store, Message, Folder, Attachment) {
+    let store = Store::open_in_memory().unwrap();
+    let account = make_account();
+    let inbox = make_folder(&account.id, "INBOX", FolderRole::Inbox, 0);
+    store.insert_account(&account).unwrap();
+    store.insert_folder(&inbox).unwrap();
+    let mut message = make_message(&account.id, "42");
+    message.has_attachments = true;
+    message.body_html_raw = html.to_string();
+    store
+        .insert_message(&message, std::slice::from_ref(&inbox.id))
+        .unwrap();
+    let pdf = Attachment {
+        id: new_id(),
+        message_id: message.id.clone(),
+        filename: "report.pdf".to_string(),
+        mime_type: "application/pdf".to_string(),
+        size: 1,
+        local_path: None,
+        content_id: None,
+        is_inline: false,
+    };
+    store.insert_attachment(&pdf).unwrap();
+    (store, message, inbox, pdf)
+}
+
+fn is_incomplete(store: &Store, message: &Message, folder_id: Option<&str>) -> bool {
+    store
+        .get_incomplete_attachment_message_map_by_remote_ids(
+            &message.account_id,
+            folder_id,
+            std::slice::from_ref(&message.remote_id),
+        )
+        .unwrap()
+        .get(&message.remote_id)
+        == Some(&message.id)
+}
+
+fn attachments_checked(store: &Store, message: &Message) -> bool {
+    store
+        .with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachment_checks WHERE message_id = ?1)",
+                [&message.id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_inline_image_without_a_row_is_detected_until_the_message_is_stored_again() {
+    let (store, message, inbox, pdf) =
+        store_with_missing_logo_row(r#"<p>Hi</p><img src="CID:Logo%40example">"#);
+    // Asked more than once before the download ends, and it can also fail.
+    for _ in 0..2 {
+        assert!(is_incomplete(&store, &message, Some(&inbox.id)));
+        assert!(is_incomplete(&store, &message, None));
+    }
+
+    // The server does not have the logo either: do not download it forever.
+    store
+        .replace_message_with_attachments(
+            &message,
+            std::slice::from_ref(&inbox.id),
+            std::slice::from_ref(&pdf),
+        )
+        .unwrap();
+    assert!(!is_incomplete(&store, &message, Some(&inbox.id)));
+
+    // A stored image whose file is lost is still noticed after that.
+    let logo = Attachment {
+        id: new_id(),
+        filename: "logo.png".to_string(),
+        content_id: Some("<logo@example>".to_string()),
+        local_path: Some("/nowhere/logo.png".to_string()),
+        ..pdf
+    };
+    store.insert_attachment(&logo).unwrap();
+    assert!(is_incomplete(&store, &message, Some(&inbox.id)));
+}
+
+#[test]
+fn messages_that_lack_no_inline_image_are_looked_at_once() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for (html, content_id) in [
+        (r#"<img src="cid:logo@example">"#, Some("<LOGO@example>")),
+        // Only image sources count.
+        (r#"<p>cid:x</p><img src="https://e.org/?a=cid:x">"#, None),
+        ("<p>No images</p>", None),
+    ] {
+        let (store, message, _, pdf) = store_with_missing_logo_row(html);
+        if let Some(content_id) = content_id {
+            let logo = Attachment {
+                id: new_id(),
+                content_id: Some(content_id.to_string()),
+                local_path: Some(file.path().to_string_lossy().into_owned()),
+                ..pdf
+            };
+            store.insert_attachment(&logo).unwrap();
+        }
+        assert!(!attachments_checked(&store, &message), "{html}");
+        assert!(!is_incomplete(&store, &message, None), "{html}");
+        assert!(attachments_checked(&store, &message), "{html}");
+    }
+}
