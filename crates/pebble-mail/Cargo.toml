@@ -17,6 +17,7 @@ tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 mail-parser = { workspace = true }
+lol_html = { workspace = true }
 native-tls = { workspace = true }
 tokio-native-tls = { workspace = true }
 async-trait = "0.1"

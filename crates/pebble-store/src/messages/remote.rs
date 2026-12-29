@@ -162,9 +162,9 @@ impl Store {
         })
     }
 
-    /// Find legacy half-written rows that claim attachments but have no
-    /// attachment records. Callers must force-refetch these instead of
-    /// treating their remote IDs as complete sync hits.
+    /// Find complete messages with missing attachment rows or unreadable
+    /// CID files. A database row alone does not make an inline image available.
+    /// Callers force-refetch using the same local message identity.
     pub fn get_incomplete_attachment_message_map_by_remote_ids(
         &self,
         account_id: &str,
@@ -175,9 +175,9 @@ impl Store {
             return Ok(HashMap::new());
         }
 
-        self.with_read(|conn| {
-            let mut result = HashMap::new();
-            for chunk in remote_ids.chunks(SQL_IN_CHUNK_SIZE) {
+        let mut result = HashMap::new();
+        for chunk in remote_ids.chunks(SQL_IN_CHUNK_SIZE) {
+            let candidates = self.with_read(|conn| {
                 let first_remote_param = if folder_id.is_some() { 3 } else { 2 };
                 let placeholders: Vec<String> = (0..chunk.len())
                     .map(|index| format!("?{}", index + first_remote_param))
@@ -193,17 +193,17 @@ impl Store {
                     ""
                 };
                 let sql = format!(
-                    "SELECT m.remote_id, m.id
+                    "SELECT m.remote_id, m.id, a.local_path
                      FROM messages m
                      {folder_join}
+                     LEFT JOIN attachments a ON a.message_id = m.id
                      WHERE m.account_id = ?1
                        {folder_filter}
                        AND m.remote_id IN ({})
                        AND m.is_deleted = 0
                        AND m.has_attachments = 1
-                       AND NOT EXISTS (
-                           SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                       )",
+                       AND m.body_state = 'complete'
+                       AND (a.id IS NULL OR a.content_id IS NOT NULL)",
                     placeholders.join(", ")
                 );
                 let mut values: Vec<Box<dyn rusqlite::types::ToSql>> =
@@ -219,15 +219,26 @@ impl Store {
                     values.iter().map(|value| value.as_ref()).collect();
                 let mut stmt = conn.prepare(&sql)?;
                 let rows = stmt.query_map(params.as_slice(), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
                 })?;
-                for row in rows {
-                    let (remote_id, message_id) = row?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            // Release the SQLite connection before touching disk. Only CID
+            // parts need local files here, not ordinary attachment previews.
+            for (remote_id, message_id, path) in candidates {
+                let readable = path.as_deref().is_some_and(|path| {
+                    std::path::Path::new(path).is_file() && std::fs::File::open(path).is_ok()
+                });
+                if !readable {
                     result.insert(remote_id, message_id);
                 }
             }
-            Ok(result)
-        })
+        }
+        Ok(result)
     }
 
     /// Atomically replace one IMAP mailbox after UIDVALIDITY changes.

@@ -1597,3 +1597,147 @@ async fn outlook_downloads_attachments_concurrently_and_in_order() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn outlook_cid_change_refetches_even_when_filename_type_and_size_match() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let folder = make_folder("inbox");
+    store.insert_account(&make_account()).unwrap();
+    store.insert_folder(&folder).unwrap();
+    let dir = std::env::temp_dir().join(format!("pebble-inline-change-{}", new_id()));
+    let worker = OutlookSyncWorker::new(
+        "account-1",
+        Arc::new(OutlookProvider::new("token".into(), "account-1".into())),
+        Arc::clone(&store),
+        dir.clone(),
+    );
+    let inline = |cid: &str| {
+        let mut data = make_attachment_data("logo.png", b"same");
+        data.meta.mime_type = "image/png".into();
+        data.meta.content_id = Some(cid.into());
+        data.meta.is_inline = true;
+        data
+    };
+    let mut message = make_message("cid-change");
+    message.has_attachments = true;
+    message.body_html_raw = "<img src='cid:Old%40example.com'>".into();
+    assert_eq!(
+        worker
+            .persist_folder_messages_with_attachment_fetch(
+                &folder,
+                vec![message.clone()],
+                true,
+                |_| std::future::ready(Ok(vec![inline("<old@example.com>")]))
+            )
+            .await,
+        0
+    );
+    let old = store.list_attachments_by_message(&message.id).unwrap();
+    message.is_read = !message.is_read;
+    assert_eq!(
+        worker
+            .persist_folder_messages_with(
+                &folder,
+                vec![message.clone()],
+                false,
+                |_| std::future::ready(Ok(Some(vec![inline("<old@example.com>").meta]))),
+                |_| -> std::future::Ready<Result<Vec<AttachmentData>>> {
+                    panic!("a read-state update must reuse matching inline files")
+                },
+            )
+            .await,
+        0
+    );
+    assert_eq!(
+        store.list_attachments_by_message(&message.id).unwrap()[0].id,
+        old[0].id
+    );
+    message.body_html_raw = "<img src='cid:new'>".into();
+    let downloads = std::cell::Cell::new(0);
+    assert_eq!(
+        worker
+            .persist_folder_messages_with(
+                &folder,
+                vec![message.clone()],
+                false,
+                |_| std::future::ready(Ok(Some(vec![inline("new").meta]))),
+                |_| {
+                    downloads.set(downloads.get() + 1);
+                    std::future::ready(Ok(vec![inline("new")]))
+                }
+            )
+            .await,
+        0
+    );
+    assert_eq!(downloads.get(), 1);
+    let after = store.list_attachments_by_message(&message.id).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].content_id.as_deref(), Some("new"));
+    assert_eq!(
+        std::fs::read(after[0].local_path.as_ref().unwrap()).unwrap(),
+        b"same"
+    );
+    assert!(!PathBuf::from(old[0].local_path.as_ref().unwrap()).exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn outlook_downloads_once_when_the_server_lacks_a_quoted_inline_image() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let folder = make_folder("inbox");
+    store.insert_account(&make_account()).unwrap();
+    store.insert_folder(&folder).unwrap();
+    let dir = std::env::temp_dir().join(format!("pebble-inline-quoted-{}", new_id()));
+    let worker = OutlookSyncWorker::new(
+        "account-1",
+        Arc::new(OutlookProvider::new("token".into(), "account-1".into())),
+        Arc::clone(&store),
+        dir.clone(),
+    );
+    let pdf = || make_attachment_data("report.pdf", b"pdf");
+    let logo = || {
+        let mut data = make_attachment_data("logo.png", b"png");
+        data.meta.content_id = Some("logo".into());
+        data.meta.is_inline = true;
+        data
+    };
+    let mut message = make_message("quoted-image");
+    message.has_attachments = true;
+    message.body_html_raw = "<img src='cid:logo'><img src='cid:not-sent-along'>".into();
+
+    // What the server has at each sync, and the downloads made by then.
+    let syncs = [
+        (vec![pdf()], 1),
+        (vec![pdf()], 1),
+        // An inline image that was not stored before is still picked up.
+        (vec![pdf(), logo()], 2),
+        (vec![pdf(), logo()], 2),
+    ];
+    let downloads = std::cell::Cell::new(0);
+    for (remote, expected) in syncs {
+        message.is_read = !message.is_read;
+        let listed: Vec<_> = remote.iter().map(|data| data.meta.clone()).collect();
+        let failures = worker
+            .persist_folder_messages_with(
+                &folder,
+                vec![message.clone()],
+                false,
+                |_| std::future::ready(Ok(Some(listed.clone()))),
+                |_| {
+                    downloads.set(downloads.get() + 1);
+                    std::future::ready(Ok(remote.clone()))
+                },
+            )
+            .await;
+        assert_eq!(failures, 0);
+        assert_eq!(downloads.get(), expected);
+        let stored = store.get_message(&message.id).unwrap().unwrap();
+        assert_eq!(stored.is_read, message.is_read);
+        let attachments = store.list_attachments_by_message(&message.id).unwrap();
+        assert_eq!(attachments.len(), remote.len());
+        for attachment in attachments {
+            assert!(PathBuf::from(attachment.local_path.unwrap()).is_file());
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

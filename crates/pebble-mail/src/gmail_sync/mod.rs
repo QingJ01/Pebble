@@ -18,9 +18,10 @@ use crate::provider::gmail::{
 };
 use crate::realtime_policy::{RealtimePollPolicy, RealtimeRuntimeState, SyncTrigger};
 use crate::sync::{
-    blocking_store, message_ids_with_pending_local_changes, recv_sync_trigger,
-    remote_message_requires_fetch, store_new_message_with_attachments_atomically, StoredMessage,
-    SyncConfig, SyncError, SyncWorkerBase, ThreadRefresh,
+    blocking_store, message_ids_with_pending_local_changes,
+    preserve_local_state_for_attachment_repair, recv_sync_trigger, remote_message_requires_fetch,
+    store_new_message_with_attachments_atomically, StoredMessage, SyncConfig, SyncError,
+    SyncWorkerBase, ThreadRefresh,
 };
 use crate::thread::{
     assign_thread_ids, compute_thread_id, provider_thread_id, GMAIL_THREAD_NAMESPACE,
@@ -443,8 +444,26 @@ impl GmailSyncWorker {
                 }
             };
 
-        let folder_ids =
+        let mut folder_ids =
             resolve_folder_ids(folders_by_remote, &visible_label_ids, fallback_folder_id);
+        if repairing_incomplete {
+            preserve_local_state_for_attachment_repair(
+                &self.base.store,
+                &mut message,
+                &mut folder_ids,
+            )?;
+            // Gmail still has the labels from before a queued archive or
+            // move: adding them would undo what the user just did.
+            let pending = message_ids_with_pending_local_changes(
+                &self.base.store,
+                &self.base.account_id,
+                vec![message.id.clone()],
+            )
+            .await?;
+            if pending.contains(&message.id) {
+                folder_ids = self.base.store.get_message_folder_ids(&message.id)?;
+            }
+        }
 
         store_new_message_with_attachments_atomically(
             Arc::clone(&self.base.store),

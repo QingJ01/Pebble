@@ -207,6 +207,48 @@ pub(crate) fn cleanup_staged_attachment_files(attachments: &[pebble_core::Attach
     }
 }
 
+/// The files a stored message has in `attachments_root` now. Ask before staging
+/// its new files: staging never reuses the path of a file that exists, so what
+/// is returned here can not be one of the new files.
+pub(super) fn stored_attachment_files(
+    store: &Store,
+    attachments_root: &Path,
+    message_id: &str,
+) -> Vec<String> {
+    match store.list_attachments_by_message(message_id) {
+        Ok(attachments) => attachments
+            .into_iter()
+            .filter_map(|attachment| attachment.local_path)
+            .filter(|path| {
+                let path = Path::new(path);
+                path.starts_with(attachments_root) && path.is_file()
+            })
+            .collect(),
+        Err(e) => {
+            warn!("Failed to list the stored attachments of message {message_id}: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Remove files whose message was stored again with new ones. Call it only
+/// after the new rows are committed. A file another row uses stays.
+pub(super) fn remove_replaced_attachment_files(store: &Store, paths: &[String]) {
+    for path in paths {
+        match store.is_attachment_local_path_referenced(path) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Err(e) = std::fs::remove_file(path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        warn!("Failed to remove replaced attachment {path}: {e}");
+                    }
+                }
+            }
+            Err(e) => warn!("Failed to check attachment path reference {path}: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn finish_attachment_task(
     task: tokio::task::JoinHandle<Result<()>>,
@@ -238,12 +280,20 @@ pub(crate) async fn store_new_message_with_attachments_atomically(
     folder_ids: Vec<String>,
     attachment_data: Vec<AttachmentData>,
 ) -> Result<()> {
+    let root = attachments_root.clone();
+    let message_id = message.id.clone();
+    let replaced = blocking_store(&store, move |store| {
+        Ok(stored_attachment_files(store, &root, &message_id))
+    })
+    .await?;
     let staged =
         stage_message_attachments_async(attachments_root, message.id.clone(), attachment_data)
             .await?;
     let staged_for_store = staged.clone();
     let result = blocking_store(&store, move |store| {
-        store.replace_message_with_attachments(&message, &folder_ids, &staged_for_store)
+        store.replace_message_with_attachments(&message, &folder_ids, &staged_for_store)?;
+        remove_replaced_attachment_files(store, &replaced);
+        Ok(())
     })
     .await;
     if let Err(error) = result {

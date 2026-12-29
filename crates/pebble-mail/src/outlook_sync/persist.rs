@@ -102,19 +102,31 @@ impl OutlookSyncWorker {
         LFut: Future<Output = Result<Option<Vec<crate::parser::AttachmentMeta>>>>,
     {
         let store = &self.base.store;
-        // A file in a draft can be replaced by another of the same name and
-        // size.
-        if message.is_draft
-            || !matches!(store.get_message(local_id), Ok(Some(current)) if !current.is_draft)
-        {
+        let Ok(Some(current)) = store.get_message(local_id) else {
+            return false;
+        };
+        if message.is_draft || current.is_draft {
             return false;
         }
         let Ok(stored) = store.list_attachments_by_message(local_id) else {
             return false;
         };
+        // The attachment list compared below has no Content-IDs, so a changed
+        // body with inline images could refer to other files that look the
+        // same there. An image that is not stored is no reason to download
+        // again: if the list is the same, the server does not have it either
+        // (a reply often quotes images that were not sent along).
+        match crate::provider::outlook::inline_image_cids(&message.body_html_raw) {
+            Some(cids) if cids.is_empty() => {}
+            Some(_) if current.body_html_raw == message.body_html_raw => {}
+            _ => return false,
+        }
         let on_disk = |attachment: &Attachment| {
             let path = attachment.local_path.as_deref();
-            path.is_some_and(|path| std::path::Path::new(path).is_file())
+            path.is_some_and(|path| {
+                std::path::Path::new(path).is_file()
+                    && (attachment.content_id.is_none() || std::fs::File::open(path).is_ok())
+            })
         };
         if !stored.iter().all(on_disk) {
             return false;
