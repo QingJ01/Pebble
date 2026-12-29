@@ -69,9 +69,23 @@ const rendered = (html: string) => ({ html, trackers_blocked: [], images_blocked
 let stored: Message;
 let downloads: Array<{ resolve: () => void; reject: (error: unknown) => void }>;
 
-function finishDownload(index: number) {
-  stored = complete;
-  downloads[index].resolve();
+/** The loading text can be on screen before the effect that starts the download has run. */
+async function startedDownload(index: number) {
+  await waitFor(() => expect(downloads.length).toBeGreaterThan(index));
+  return downloads[index];
+}
+
+async function finishDownload(index: number) {
+  const download = await startedDownload(index);
+  await act(async () => {
+    stored = complete;
+    download.resolve();
+  });
+}
+
+async function failDownload(index: number) {
+  const download = await startedDownload(index);
+  await act(async () => { download.reject({ kind: "Network", message: "offline" }); });
 }
 
 beforeEach(() => {
@@ -98,9 +112,10 @@ describe("a message without its content", () => {
     expect(await screen.findByText("Downloading message…")).toBeTruthy();
     expect(await screen.findByText("Report")).toBeTruthy();
     expect(screen.queryByText("attachments")).toBeNull();
+    await startedDownload(0);
     expect(fetchMessageBody).toHaveBeenCalledExactlyOnceWith("m1");
 
-    await act(async () => { finishDownload(0); });
+    await finishDownload(0);
     expect((await screen.findByTestId("body")).textContent).toContain("The figures");
     expect(screen.getByText("attachments")).toBeTruthy();
     expect(screen.queryByText("Downloading message…")).toBeNull();
@@ -116,20 +131,21 @@ describe("a message without its content", () => {
   it("says that it could not be downloaded, and tries again on request", async () => {
     renderReader();
     await screen.findByText("Downloading message…");
-    await act(async () => { downloads[0].reject({ kind: "Network", message: "offline" }); });
+    await failDownload(0);
     expect((await screen.findByRole("alert")).textContent).toContain("couldn't be downloaded");
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Downloading message…")).toBeTruthy();
-    await act(async () => { finishDownload(1); });
+    await finishDownload(1);
     expect(await screen.findByTestId("body")).toBeTruthy();
   });
 
   it("appears after a failure when the background download brings it", async () => {
     renderReader();
     await screen.findByText("Downloading message…");
-    await act(async () => { downloads[0].reject({ kind: "Network", message: "offline" }); });
+    await failDownload(0);
     await screen.findByRole("alert");
+    await waitFor(() => expect(events.mailNew).not.toBeNull());
     stored = complete;
     await act(async () => { events.mailNew?.({ payload: { message_ids: ["m1"] } }); });
     expect(await screen.findByTestId("body")).toBeTruthy();
@@ -144,7 +160,7 @@ describe("a message without its content", () => {
     expect(await screen.findByText("Downloading message…")).toBeTruthy();
     expect(getRenderedHtml).not.toHaveBeenCalled();
 
-    await act(async () => { finishDownload(0); });
+    await finishDownload(0);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["threadMessages"] });
     view.rerender(bubble(complete));
     expect((await screen.findByTestId("body")).textContent).toContain("The figures");
@@ -155,14 +171,14 @@ describe("replying to a message without its content", () => {
   it("waits for the content, so that nothing empty is quoted", async () => {
     useComposeStore.getState().openCompose("reply", listed);
     expect(useComposeStore.getState().composeMode).toBeNull();
-    await act(async () => { finishDownload(0); });
+    await finishDownload(0);
     await waitFor(() => expect(useComposeStore.getState().composeMode).toBe("reply"));
     expect(useComposeStore.getState().composeReplyTo?.body_text).toBe("The figures");
   });
 
   it("reports a failure instead of opening the composer", async () => {
     useComposeStore.getState().openCompose("forward", listed);
-    await act(async () => { downloads[0].reject({ kind: "Network", message: "offline" }); });
+    await failDownload(0);
     await waitFor(() => expect(useToastStore.getState().toasts.some((toast) => toast.type === "error")).toBe(true));
     expect(useComposeStore.getState().composeMode).toBeNull();
   });
@@ -170,7 +186,7 @@ describe("replying to a message without its content", () => {
   it("does not open the composer after the user went elsewhere", async () => {
     useComposeStore.getState().openCompose("reply", listed);
     useUIStore.setState({ activeView: "settings" });
-    await act(async () => { finishDownload(0); });
+    await finishDownload(0);
     await waitFor(() => expect(getMessage).toHaveBeenCalled());
     await act(async () => {});
     expect(useComposeStore.getState().composeMode).toBeNull();
