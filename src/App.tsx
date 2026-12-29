@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode, useEffect } from "react";
 import i18next from "i18next";
 import Layout from "./app/Layout";
+import { ContactNamesProvider } from "./hooks/useContactNames";
 import Button from "./components/ui/Button";
 import ErrorDiagnosticsButton from "./components/ErrorDiagnosticsButton";
 import { logStartupTiming } from "@/lib/startupTiming";
@@ -80,7 +81,9 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <Layout />
+      <ContactNamesProvider>
+        <Layout />
+      </ContactNamesProvider>
     </ErrorBoundary>
   );
 }

@@ -3,6 +3,7 @@ import { ArrowLeft, Clock, Languages } from "lucide-react";
 import { trustSender } from "@/lib/api";
 import ResumeDraftButton from "./ResumeDraftButton";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import type { PrivacyMode, TranslateResult } from "@/lib/api";
 import { MessageDetailSkeleton } from "./Skeleton";
 import PrivacyBanner from "./PrivacyBanner";
@@ -68,6 +69,7 @@ function formatFullDate(timestamp: number, language?: string): string {
 
 export default function MessageDetail({ messageId, onBack, onReopen, folderRole }: Props) {
   const { t, i18n } = useTranslation();
+  const { nameOf } = useContactNames();
   const [privacyOverride, setPrivacyOverride] = useState<{
     messageId: string;
     mode: PrivacyMode;
@@ -261,6 +263,7 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
     );
   }
 
+  const senderName = nameOf(message.from_name, message.from_address);
   const contactParticipantsGroups = [
     { label: t("messageDetail.to", "To:"), participants: message.to_list },
     { label: t("messageDetail.cc", "Cc:"), participants: message.cc_list },
@@ -341,9 +344,9 @@ export default function MessageDetail({ messageId, onBack, onReopen, folderRole 
         <div className="reader-sender-card">
           <div className="reader-sender-card__line">
             <span className="reader-sender-card__name">
-              {message.from_name || message.from_address}
+              {senderName}
             </span>
-            {message.from_name && (
+            {senderName !== message.from_address && (
               <span className="reader-sender-card__address">
                 &lt;{message.from_address}&gt;
               </span>

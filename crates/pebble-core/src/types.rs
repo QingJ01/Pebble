@@ -339,6 +339,9 @@ pub struct ThreadSummary {
     pub is_starred: bool,
     /// Distinct senders, oldest first: display name, else address.
     pub participants: Vec<String>,
+    /// The address of each entry of `participants`, in the same order.
+    #[serde(default)]
+    pub participant_addresses: Vec<String>,
     pub has_attachments: bool,
 }
 

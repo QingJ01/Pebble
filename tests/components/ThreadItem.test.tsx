@@ -36,6 +36,7 @@ function makeThread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
     unread_count: 0,
     is_starred: false,
     participants: ["Sender"],
+    participant_addresses: ["sender@example.com"],
     has_attachments: false,
     ...overrides,
   };

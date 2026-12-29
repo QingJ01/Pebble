@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { Check, Paperclip, RotateCcw, Star, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import type { KanbanColumnType, Message } from "@/lib/api";
 import IconButton from "@/components/ui/IconButton";
 import AccountBadge from "@/components/ui/AccountBadge";
@@ -33,17 +34,18 @@ const keepFromCard = {
 /** Card content, shared by the sortable card and the drag overlay preview. */
 export function KanbanCardBody({ id, column, note, message, account, onRemove, onToggleDone }: BodyProps) {
   const { t, i18n } = useTranslation();
+  const { nameOf, fullNameOf } = useContactNames();
   if (!message) {
     return <span className="kanban-card__loading">{t("common.loading")}</span>;
   }
   const subject = message.subject || t("common.noSubject");
-  const sender = message.from_name || message.from_address;
+  const sender = nameOf(message.from_name, message.from_address);
   const done = column === "done";
   return (
     <>
       <div className="kanban-card__top">
         {account && <AccountBadge account={account} title={account.account_label || account.email} />}
-        <span title={sender} className="kanban-card__sender">{sender}</span>
+        <span title={fullNameOf(message.from_name, message.from_address)} className="kanban-card__sender">{sender}</span>
         {message.is_starred && (
           <Star className="kanban-card__flag" size={12} fill="var(--color-warning)" color="var(--color-warning)" aria-hidden="true" />
         )}
@@ -86,6 +88,7 @@ export function KanbanCardPreview(props: Omit<Props, "onOpen" | "onRemove" | "on
 
 export default function KanbanCard({ id, column, note, message, account, onRemove, onToggleDone, onOpen }: Props) {
   const { t } = useTranslation();
+  const { nameOf } = useContactNames();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
 
   const style: React.CSSProperties = {
@@ -104,7 +107,7 @@ export default function KanbanCard({ id, column, note, message, account, onRemov
   }
 
   const subject = message ? message.subject || t("common.noSubject") : t("common.loading");
-  const sender = message ? message.from_name || message.from_address : "";
+  const sender = message ? nameOf(message.from_name, message.from_address) : "";
 
   return (
     <div

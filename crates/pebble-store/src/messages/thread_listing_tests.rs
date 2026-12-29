@@ -257,6 +257,12 @@ fn list_threads_shows_sender_names_once_per_address() {
         threads[0].participants,
         vec!["Dave Second".to_string(), "carol@example.test".to_string()]
     );
+    let addresses: Vec<String> = threads[0]
+        .participant_addresses
+        .iter()
+        .map(|address| address.to_lowercase())
+        .collect();
+    assert_eq!(addresses, ["dave@example.test", "carol@example.test"]);
 }
 
 #[test]

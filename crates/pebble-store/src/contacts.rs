@@ -753,6 +753,26 @@ impl Store {
         })
     }
 
+    /// The name of every saved contact that has one, once per address
+    /// (lower-cased), for showing contact names in mail lists.
+    pub fn list_contact_names(&self) -> Result<Vec<KnownContact>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT c.display_name, ce.normalized_address
+                 FROM contact_emails ce
+                 JOIN contacts c ON c.id = ce.contact_id
+                 WHERE c.display_name != ''",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(KnownContact {
+                    name: row.get(0)?,
+                    address: row.get(1)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Known correspondents of an account whose address or name contains
     /// `query`, most recent first. Backed by `message_correspondents`
     /// (sender plus To/Cc/Bcc of every stored live message), deduplicated by
@@ -1118,6 +1138,45 @@ mod tests {
 
         let loaded = store.get_contact(&saved.id).unwrap().unwrap();
         assert_eq!(loaded, saved);
+    }
+
+    #[test]
+    fn contact_names_cover_every_address_and_follow_changes() {
+        let store = Store::open_in_memory().unwrap();
+        let mut input = contact_input("Alice", "Alice@Example.com");
+        input.emails.push(ContactEmailInput {
+            id: None,
+            address: "alice@home.example".to_string(),
+            label: ContactEmailLabel::Personal,
+            is_primary: false,
+        });
+        let alice = store.save_contact(&input).unwrap();
+        store
+            .save_contact(&contact_input("", "nameless@example.com"))
+            .unwrap();
+        let names = || {
+            let mut names: Vec<_> = store
+                .list_contact_names()
+                .unwrap()
+                .into_iter()
+                .map(|contact| (contact.address, contact.name.unwrap()))
+                .collect();
+            names.sort();
+            names
+        };
+        let both = |name: &str| {
+            ["alice@example.com", "alice@home.example"]
+                .map(|address| (address.to_string(), name.to_string()))
+        };
+        assert_eq!(names(), both("Alice"));
+
+        input.id = Some(alice.id.clone());
+        input.display_name = "Alice Smith".to_string();
+        store.save_contact(&input).unwrap();
+        assert_eq!(names(), both("Alice Smith"));
+
+        store.delete_contact(&alice.id, false).unwrap();
+        assert!(names().is_empty());
     }
 
     #[test]

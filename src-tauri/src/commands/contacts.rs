@@ -57,6 +57,14 @@ pub async fn list_contacts(
 }
 
 #[tauri::command]
+pub async fn list_contact_names(
+    state: State<'_, AppState>,
+) -> std::result::Result<Vec<KnownContact>, PebbleError> {
+    let store = state.store.clone();
+    run_store_blocking(store, Store::list_contact_names).await
+}
+
+#[tauri::command]
 pub async fn get_contact_by_email(
     state: State<'_, AppState>,
     address: String,

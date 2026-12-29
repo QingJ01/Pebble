@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import MoveToButton, { MoveToDialog, moveDisabledReason } from "./MoveToButton";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Star, StarOff, Paperclip, Archive, LayoutGrid, ShieldAlert, RotateCcw, Mail, MailOpen,
@@ -47,12 +48,11 @@ interface Props {
   onRowFocus?: (messageId: string) => void;
 }
 
-function addressLabel(address: EmailAddress): string {
-  return address.name?.trim() || address.address;
-}
-
-function recipientLabel(addresses: EmailAddress[]): string {
-  return addresses.map(addressLabel).filter(Boolean).join(", ");
+function correspondentsLabel(
+  correspondents: EmailAddress[],
+  label: (name: string | null, address: string) => string,
+): string {
+  return correspondents.map(({ name, address }) => label(name, address)).filter(Boolean).join(", ");
 }
 
 const MAX_INLINE_LABELS = 2;
@@ -71,9 +71,11 @@ function MessageItem({
     ? t("messageActions.unarchive", "Unarchive")
     : t("messageActions.archive", "Archive");
   const ArchiveActionIcon = isArchiveFolder ? RotateCcw : Archive;
-  const primaryContact = folderRole === "sent" && message.to_list.length > 0
-    ? recipientLabel(message.to_list)
-    : message.from_name || message.from_address;
+  const { nameOf, fullNameOf } = useContactNames();
+  const correspondents = folderRole === "sent" && message.to_list.length > 0
+    ? message.to_list
+    : [{ name: message.from_name, address: message.from_address }];
+  const primaryContact = correspondentsLabel(correspondents, nameOf);
   const subject = message.subject || t("inbox.noSubject");
   const starLabel = message.is_starred ? t("messageActions.unstar") : t("messageActions.star");
 
@@ -243,7 +245,7 @@ function MessageItem({
           />
         )}
         <span className="mail-row__primary">
-          <span className="mail-row__ellipsis" title={primaryContact}>
+          <span className="mail-row__ellipsis" title={correspondentsLabel(correspondents, fullNameOf)}>
             {primaryContact}
           </span>
           {!message.is_read && (

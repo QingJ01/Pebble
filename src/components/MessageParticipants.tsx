@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Button from "./ui/Button";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import ContactAddressAction from "./ContactAddressAction";
 import { uniqueParticipants, type ContactParticipant } from "./contact-participants";
 
@@ -17,17 +18,9 @@ interface Props {
 
 const DEFAULT_COLLAPSED_LIMIT = 3;
 
-function participantLabel(participant: ContactParticipant): string {
-  return participant.name?.trim() || participant.address;
-}
-
-function participantTitle(participant: ContactParticipant): string {
-  const name = participant.name?.trim();
-  return name && name !== participant.address ? `${name} <${participant.address}>` : participant.address;
-}
-
 export default function MessageParticipants({ accountId, groups, collapsedLimit = DEFAULT_COLLAPSED_LIMIT }: Props) {
   const { t } = useTranslation();
+  const { nameOf, fullNameOf } = useContactNames();
   const [expanded, setExpanded] = useState(false);
 
   const nonEmptyGroups = groups
@@ -65,9 +58,9 @@ export default function MessageParticipants({ accountId, groups, collapsedLimit 
                 <span
                   key={participant.address.toLowerCase()}
                   className="participant-chip"
-                  title={participantTitle(participant)}
+                  title={fullNameOf(participant.name, participant.address)}
                 >
-                  <span className="participant-name">{participantLabel(participant)}</span>
+                  <span className="participant-name">{nameOf(participant.name, participant.address)}</span>
                   <ContactAddressAction
                     accountId={accountId}
                     name={participant.name}
