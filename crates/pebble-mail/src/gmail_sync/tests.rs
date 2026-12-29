@@ -1173,3 +1173,64 @@ async fn gmail_attachment_repair_keeps_local_identity_flags_and_folders() {
     );
     let _ = std::fs::remove_dir_all(worker.base.attachments_dir);
 }
+
+#[tokio::test]
+async fn gmail_attachment_repair_does_not_undo_a_queued_archive() {
+    // Without a queued operation the labels Gmail has are added.
+    for (queued, expected) in [
+        (true, vec!["gmail-projects"]),
+        (false, vec!["gmail-inbox", "gmail-projects"]),
+    ] {
+        let store = prepare_gmail_sync_store(0, 0);
+        let mut message = gmail_test_message("archived", "remote-archived");
+        message.has_attachments = true;
+        store
+            .insert_message(&message, &["gmail-projects".into()])
+            .unwrap();
+        if queued {
+            store
+                .insert_pending_mail_op("gmail-account", &message.id, "archive", "{}")
+                .unwrap();
+        }
+        let worker = gmail_test_worker(Arc::clone(&store), "http://127.0.0.1:1".into());
+        let fetched = GmailFetchedMessage {
+            message: Message {
+                id: "new-parse-id".into(),
+                ..message.clone()
+            },
+            visible_label_ids: vec!["INBOX".into(), "Label_Projects".into()],
+            signals: Default::default(),
+            attachments: vec![crate::parser::AttachmentData {
+                meta: crate::parser::AttachmentMeta {
+                    filename: "logo.png".into(),
+                    mime_type: "image/png".into(),
+                    size: 3,
+                    content_id: Some("logo".into()),
+                    is_inline: true,
+                },
+                data: b"png".to_vec(),
+            }],
+        };
+        let folders = HashMap::from([
+            ("INBOX".into(), "gmail-inbox".into()),
+            ("Label_Projects".into(), "gmail-projects".into()),
+        ]);
+
+        worker
+            .store_fetched_message(fetched, "gmail-inbox", &folders, false)
+            .await
+            .unwrap();
+
+        let mut stored = store.get_message_folder_ids(&message.id).unwrap();
+        stored.sort();
+        assert_eq!(stored, expected, "queued: {queued}");
+        assert_eq!(
+            store
+                .list_attachments_by_message(&message.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(worker.base.attachments_dir);
+    }
+}

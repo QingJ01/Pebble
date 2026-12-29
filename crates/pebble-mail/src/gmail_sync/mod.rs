@@ -452,6 +452,17 @@ impl GmailSyncWorker {
                 &mut message,
                 &mut folder_ids,
             )?;
+            // Gmail still has the labels from before a queued archive or
+            // move: adding them would undo what the user just did.
+            let pending = message_ids_with_pending_local_changes(
+                &self.base.store,
+                &self.base.account_id,
+                vec![message.id.clone()],
+            )
+            .await?;
+            if pending.contains(&message.id) {
+                folder_ids = self.base.store.get_message_folder_ids(&message.id)?;
+            }
         }
 
         store_new_message_with_attachments_atomically(
