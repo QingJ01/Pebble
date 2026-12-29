@@ -1723,3 +1723,32 @@ fn v30_marks_stored_messages_complete_and_cascades_pending_bodies() {
     // Running the step again on a migrated database changes nothing.
     v30::apply_v30(&conn).unwrap();
 }
+
+#[test]
+fn v31_leaves_stored_messages_to_be_checked_and_cascades() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    run_migrations_up_to(&conn, 30).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (id, email, display_name, provider, created_at, updated_at)
+             VALUES ('a', 'a@example.com', 'a', 'imap', 1, 1);
+         INSERT INTO messages (id, account_id, remote_id, date, created_at, updated_at)
+             VALUES ('m', 'a', '1', 1, 1, 1);",
+    )
+    .unwrap();
+    run_migrations(&conn).unwrap();
+    assert_eq!(get_schema_version(&conn), CURRENT_VERSION);
+    let checked = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM attachment_checks", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(checked(&conn), 0);
+    conn.execute_batch("INSERT INTO attachment_checks VALUES ('m');")
+        .unwrap();
+    // Running the step again on a migrated database changes nothing.
+    v31::apply_v31(&conn).unwrap();
+    assert_eq!(checked(&conn), 1);
+    conn.execute_batch("DELETE FROM messages WHERE id = 'm';")
+        .unwrap();
+    assert_eq!(checked(&conn), 0);
+}

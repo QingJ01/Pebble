@@ -262,3 +262,17 @@ fn pending_bodies_are_read_in_order_from_the_partial_index() {
     assert!(plan.contains("idx_messages_pending_body"), "{plan}");
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }
+
+#[test]
+fn a_downloaded_body_without_a_quoted_image_is_not_asked_for_again() {
+    let store = store();
+    list_headers(&store, 1..=1);
+    let mut body = body(1);
+    body.body_html_raw = r#"<img src="cid:quoted">"#.to_string();
+    let results = store.complete_message_bodies(&[body]).unwrap();
+    assert!(matches!(results[..], [Ok(true)]));
+    let incomplete = store
+        .get_incomplete_attachment_message_map_by_remote_ids("acct", None, &["1".to_string()])
+        .unwrap();
+    assert!(incomplete.is_empty());
+}

@@ -1,5 +1,26 @@
 use super::*;
 
+/// Whether `html` shows an inline image for which there is no attachment row.
+fn lacks_inline_image_row(
+    conn: &rusqlite::Connection,
+    message_id: &str,
+    html: &str,
+) -> Result<bool> {
+    // HTML that can not be parsed tells nothing about missing images.
+    let mut cids = pebble_core::inline_image_cids(html).unwrap_or_default();
+    if cids.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT content_id FROM attachments WHERE message_id = ?1 AND content_id IS NOT NULL",
+    )?;
+    let mut rows = stmt.query(params![message_id])?;
+    while let Some(row) = rows.next()? {
+        cids.remove(&pebble_core::normalize_cid(&row.get::<_, String>(0)?));
+    }
+    Ok(!cids.is_empty())
+}
+
 impl Store {
     /// Check whether a message with the given `remote_id` exists for this account.
     pub fn has_message_by_remote_id(&self, account_id: &str, remote_id: &str) -> Result<bool> {
@@ -162,8 +183,13 @@ impl Store {
         })
     }
 
-    /// Find complete messages with missing attachment rows or unreadable
-    /// CID files. A database row alone does not make an inline image available.
+    /// Find complete messages with missing attachment rows, unreadable CID
+    /// files, or an inline image that has no row at all. A database row alone
+    /// does not make an inline image available.
+    ///
+    /// The last case needs the HTML, so it is looked at once per message: one
+    /// that lacks nothing is recorded in `attachment_checks` here, and the
+    /// others when they are stored again.
     /// Callers force-refetch using the same local message identity.
     pub fn get_incomplete_attachment_message_map_by_remote_ids(
         &self,
@@ -177,7 +203,7 @@ impl Store {
 
         let mut result = HashMap::new();
         for chunk in remote_ids.chunks(SQL_IN_CHUNK_SIZE) {
-            let candidates = self.with_read(|conn| {
+            let (candidates, unchecked) = self.with_read(|conn| {
                 let first_remote_param = if folder_id.is_some() { 3 } else { 2 };
                 let placeholders: Vec<String> = (0..chunk.len())
                     .map(|index| format!("?{}", index + first_remote_param))
@@ -192,19 +218,22 @@ impl Store {
                 } else {
                     ""
                 };
+                let complete_with_attachments = format!(
+                    "m.account_id = ?1
+                       {folder_filter}
+                       AND m.remote_id IN ({})
+                       AND m.is_deleted = 0
+                       AND m.has_attachments = 1
+                       AND m.body_state = 'complete'",
+                    placeholders.join(", ")
+                );
                 let sql = format!(
                     "SELECT m.remote_id, m.id, a.local_path
                      FROM messages m
                      {folder_join}
                      LEFT JOIN attachments a ON a.message_id = m.id
-                     WHERE m.account_id = ?1
-                       {folder_filter}
-                       AND m.remote_id IN ({})
-                       AND m.is_deleted = 0
-                       AND m.has_attachments = 1
-                       AND m.body_state = 'complete'
-                       AND (a.id IS NULL OR a.content_id IS NOT NULL)",
-                    placeholders.join(", ")
+                     WHERE {complete_with_attachments}
+                       AND (a.id IS NULL OR a.content_id IS NOT NULL)"
                 );
                 let mut values: Vec<Box<dyn rusqlite::types::ToSql>> =
                     Vec::with_capacity(chunk.len() + 2);
@@ -225,7 +254,29 @@ impl Store {
                         row.get::<_, Option<String>>(2)?,
                     ))
                 })?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                let candidates = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT m.remote_id, m.id,
+                            CASE WHEN b.body_html_raw LIKE '%cid:%' THEN b.body_html_raw END
+                     FROM messages m
+                     {folder_join}
+                     LEFT JOIN message_bodies b ON b.message_id = m.id
+                     WHERE {complete_with_attachments}
+                       AND NOT EXISTS (
+                           SELECT 1 FROM attachment_checks c WHERE c.message_id = m.id)"
+                ))?;
+                let mut unchecked = Vec::new();
+                let mut rows = stmt.query(params.as_slice())?;
+                while let Some(row) = rows.next()? {
+                    let message_id: String = row.get(1)?;
+                    let lacks_image = match row.get::<_, Option<String>>(2)? {
+                        Some(html) => lacks_inline_image_row(conn, &message_id, &html)?,
+                        None => false,
+                    };
+                    unchecked.push((row.get::<_, String>(0)?, message_id, lacks_image));
+                }
+                Ok((candidates, unchecked))
             })?;
             // Release the SQLite connection before touching disk. Only CID
             // parts need local files here, not ordinary attachment previews.
@@ -235,6 +286,28 @@ impl Store {
                 });
                 if !readable {
                     result.insert(remote_id, message_id);
+                }
+            }
+            let mut checked = Vec::new();
+            for (remote_id, message_id, lacks_image) in unchecked {
+                if lacks_image {
+                    result.insert(remote_id, message_id);
+                } else {
+                    checked.push(message_id);
+                }
+            }
+            if !checked.is_empty() {
+                let recorded = self.with_write(|conn| {
+                    let tx = conn.unchecked_transaction()?;
+                    for message_id in &checked {
+                        batch::mark_attachments_checked(&tx, message_id)?;
+                    }
+                    tx.commit()?;
+                    Ok(())
+                });
+                // Without the record they are only looked at again.
+                if let Err(e) = recorded {
+                    tracing::warn!("Failed to record checked attachments: {e}");
                 }
             }
         }

@@ -1750,3 +1750,106 @@ async fn a_connection_dropped_while_sizing_does_not_skip_mail() {
     let _ = worker.provider.disconnect().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `report.pdf` and HTML that shows `cid:logo`, with the logo itself or not.
+fn message_showing_logo(uid: u32, with_logo: bool) -> FakeMessage {
+    let mut raw = format!(
+        "Message-ID: <m{uid}@fake.test>\r\n\
+         From: Sender <sender@fake.test>\r\n\
+         To: me@fake.test\r\n\
+         Subject: Message {uid}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0000\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=b\r\n\
+         \r\n\
+         --b\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         \r\n\
+         <p>Hi</p><img src=\"cid:logo\">\r\n\
+         --b\r\n\
+         Content-Type: application/pdf\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         \r\n\
+         pdf\r\n"
+    );
+    if with_logo {
+        raw.push_str(
+            "--b\r\n\
+             Content-Type: image/png\r\n\
+             Content-Disposition: inline; filename=\"logo.png\"\r\n\
+             Content-ID: <logo>\r\n\
+             \r\n\
+             png\r\n",
+        );
+    }
+    raw.push_str("--b--\r\n");
+    FakeMessage {
+        uid,
+        seen: false,
+        raw: raw.into_bytes(),
+    }
+}
+
+/// Stored by an older version, both messages lack the row of an image they
+/// show. Both are downloaded again, once: the second one quotes an image that
+/// the server does not have either.
+#[tokio::test]
+async fn messages_lacking_an_inline_image_row_are_downloaded_again_once() {
+    let mailbox: Shared = Arc::new(StdMutex::new(FakeMailbox {
+        uid_validity: 7,
+        messages: vec![
+            message_showing_logo(1, true),
+            message_showing_logo(2, false),
+        ],
+        ..Default::default()
+    }));
+    let port = start_fake_imap(Arc::clone(&mailbox)).await;
+    let store = harness_store();
+    let dir = tempfile_dir();
+    let worker = harness_worker(port, Arc::clone(&store), &dir);
+    worker.provider.connect().await.unwrap();
+    worker.initial_sync().await.unwrap();
+    let inbox = inbox_folder(&store);
+    let downloads = || {
+        let items = fetch_items(&mailbox);
+        items.iter().filter(|i| i.contains("BODY.PEEK[]")).count()
+    };
+    let files = |uid: u32| -> Vec<String> {
+        let subject = format!("Message {uid}");
+        let id = inbox_message(&store, &subject).id;
+        let mut names: Vec<String> = store
+            .list_attachments_by_message(&id)
+            .unwrap()
+            .into_iter()
+            .map(|attachment| attachment.filename)
+            .collect();
+        names.sort();
+        names
+    };
+    let first_sync = downloads();
+    worker.sync_uid_page(&inbox, &[1, 2], false).await.unwrap();
+    assert_eq!(downloads(), first_sync, "nothing is missing yet");
+
+    execute_batch(
+        &store,
+        "DELETE FROM attachments WHERE content_id IS NOT NULL;
+         DELETE FROM attachment_checks;",
+    )
+    .await;
+    assert_eq!(files(1), ["report.pdf"]);
+    let ids = [1, 2].map(|uid| inbox_message(&store, &format!("Message {uid}")).id);
+
+    for _ in 0..3 {
+        worker.sync_uid_page(&inbox, &[1, 2], false).await.unwrap();
+        assert_eq!(downloads(), first_sync + 1, "one more batch, once");
+    }
+    assert_eq!(files(1), ["logo.png", "report.pdf"]);
+    assert_eq!(files(2), ["report.pdf"]);
+    assert_eq!(
+        ids,
+        [1, 2].map(|uid| inbox_message(&store, &format!("Message {uid}")).id),
+        "the messages keep their identity"
+    );
+    let _ = worker.provider.disconnect().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

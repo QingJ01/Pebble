@@ -46,7 +46,26 @@ pub(super) fn replace_message_rows(
     for folder_id in folder_ids {
         insert_folder.execute(params![msg.id, folder_id])?;
     }
-    insert_attachment_rows(conn, &msg.id, attachments)
+    insert_attachment_rows(conn, &msg.id, attachments)?;
+    if msg.has_attachments && msg.body_state.is_complete() {
+        mark_attachments_checked(conn, &msg.id)?;
+    }
+    Ok(())
+}
+
+/// The attachment rows of this message are all the server has: an image they
+/// lack is no reason to download the message again.
+pub(super) fn mark_attachments_checked(
+    conn: &rusqlite::Connection,
+    message_id: &str,
+) -> Result<()> {
+    // The message may have been deleted since it was looked at.
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO attachment_checks (message_id)
+         SELECT id FROM messages WHERE id = ?1",
+    )?
+    .execute(params![message_id])?;
+    Ok(())
 }
 
 pub(super) fn insert_attachment_rows(
