@@ -140,6 +140,9 @@ pub fn preview_backup(data: &[u8]) -> Result<BackupPreview> {
 pub struct SettingsBackup {
     pub version: u32,
     pub exported_at: i64,
+    /// Random ID of the device that made the backup; missing in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     pub accounts: Vec<AccountBackup>,
     pub rules: Vec<pebble_core::Rule>,
     pub kanban_cards: Vec<pebble_core::KanbanCard>,
@@ -226,6 +229,7 @@ impl Store {
         let backup = SettingsBackup {
             version: BACKUP_SCHEMA_VERSION,
             exported_at: pebble_core::now_timestamp(),
+            device_id: None,
             accounts: account_backups,
             rules,
             kanban_cards,
@@ -974,6 +978,7 @@ mod tests {
         let backup = SettingsBackup {
             version: 1,
             exported_at: now,
+            device_id: None,
             accounts: vec![],
             rules: vec![Rule {
                 id: new_id(),
@@ -1020,6 +1025,7 @@ mod tests {
         let backup = SettingsBackup {
             version: 1,
             exported_at: now,
+            device_id: None,
             accounts: vec![],
             rules: vec![Rule {
                 id: new_id(),
@@ -1139,6 +1145,7 @@ mod tests {
         let backup = SettingsBackup {
             version: 1,
             exported_at: now,
+            device_id: None,
             accounts: vec![],
             rules: vec![],
             kanban_cards: vec![KanbanCard {
@@ -1173,6 +1180,7 @@ mod tests {
         let backup = SettingsBackup {
             version: 1,
             exported_at: now,
+            device_id: None,
             accounts: vec![AccountBackup {
                 account_label: None,
                 id: "gmail-account".to_string(),

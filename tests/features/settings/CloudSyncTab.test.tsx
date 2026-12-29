@@ -7,6 +7,7 @@ import {
 } from "../../../src/lib/api";
 
 vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: vi.fn() },
   useTranslation: () => ({
     t: (key: string, fallback?: unknown) => {
       const labels: Record<string, string> = {
@@ -30,12 +31,18 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
+
 vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 
 vi.mock("../../../src/lib/profileStorage", () => ({
   profileLocalStorage: {
+    getItem: vi.fn(() => null),
+    setItem: vi.fn(),
+  },
+  profileSessionStorage: {
     getItem: vi.fn(() => null),
     setItem: vi.fn(),
   },
@@ -51,6 +58,8 @@ vi.mock("../../../src/lib/api", () => ({
   restoreFromWebdav: vi.fn(),
   saveAutoBackupConfig: vi.fn(),
   loadAutoBackupConfig: vi.fn(),
+  listAccounts: vi.fn(),
+  startSync: vi.fn(),
 }));
 
 describe("CloudSyncTab automatic backup configuration", () => {
@@ -62,6 +71,7 @@ describe("CloudSyncTab automatic backup configuration", () => {
       has_password: true,
       has_secret_passphrase: false,
       secret_passphrase_is_weak: false,
+      conflict: null,
       interval_minutes: 60,
       enabled: true,
     });
@@ -142,6 +152,7 @@ describe("CloudSyncTab automatic backup configuration", () => {
         has_password: false,
         has_secret_passphrase: false,
       secret_passphrase_is_weak: false,
+        conflict: null,
         interval_minutes: 60,
         enabled: true,
       });
@@ -193,6 +204,7 @@ describe("CloudSyncTab automatic backup configuration", () => {
       has_password: false,
       has_secret_passphrase: false,
       secret_passphrase_is_weak: false,
+      conflict: null,
       interval_minutes: 60,
       enabled: true,
     });
@@ -228,6 +240,7 @@ describe("CloudSyncTab automatic backup configuration", () => {
       has_password: true,
       has_secret_passphrase: true,
       secret_passphrase_is_weak: false,
+      conflict: null,
       interval_minutes: 60,
       enabled: true,
     });
@@ -262,6 +275,7 @@ describe("CloudSyncTab automatic backup configuration", () => {
       has_password: true,
       has_secret_passphrase: true,
       secret_passphrase_is_weak: true,
+      conflict: null,
       interval_minutes: 60,
       enabled: true,
     });

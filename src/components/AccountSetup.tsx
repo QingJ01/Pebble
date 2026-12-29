@@ -7,11 +7,12 @@ import Button from "./ui/Button";
 import IconButton from "./ui/IconButton";
 import { useTranslation } from "react-i18next";
 import { parseProxyPort, PROXY_PORT_ERROR_KEY } from "@/lib/proxy-port";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { addAccount, startSync, testImapConnection, testPop3Connection, completeOAuthFlow } from "@/lib/api";
 import type { AddAccountRequest } from "@/lib/api";
 import { accountsQueryKey } from "@/hooks/queries";
 import { extractErrorMessage } from "@/lib/extractErrorMessage";
+import { refreshFoldersAfterSyncStart } from "@/lib/syncStart";
 import { realtimePreferenceToPollInterval, useUIStore } from "@/stores/ui.store";
 import { useToastStore } from "@/stores/toast.store";
 import SyncRangeFields, { syncRangeDays, syncRangeDraft } from "./SyncRangeFields";
@@ -29,24 +30,6 @@ const SERVER_FIELDS = [
 
 function serverFieldsMatch(form: AddAccountRequest, settings: ServerSettings): boolean {
   return SERVER_FIELDS.every((field) => form[field] === settings[field]);
-}
-
-const FOLDER_REFRESH_ATTEMPTS = 5;
-const FOLDER_REFRESH_INTERVAL_MS = 2000;
-
-function refreshFoldersAfterSyncStart(queryClient: QueryClient, accountId: string) {
-  void queryClient.invalidateQueries({ queryKey: ["folders", accountId] });
-  void queryClient.invalidateQueries({ queryKey: ["folders"] });
-
-  const pollFolders = (attempts: number) => {
-    if (attempts <= 0) return;
-    window.setTimeout(() => {
-      void queryClient.invalidateQueries({ queryKey: ["folders"] });
-      void queryClient.invalidateQueries({ queryKey: ["folders", accountId] });
-      pollFolders(attempts - 1);
-    }, FOLDER_REFRESH_INTERVAL_MS);
-  };
-  pollFolders(FOLDER_REFRESH_ATTEMPTS);
 }
 
 interface Props {

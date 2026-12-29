@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import {
   testWebdavConnection,
@@ -12,11 +13,16 @@ import {
   restoreFromWebdav,
   saveAutoBackupConfig,
   loadAutoBackupConfig,
+  listAccounts,
+  startSync,
   type BackupPreview,
+  type RemoteBackupInfo,
 } from "../../lib/api";
 import { extractErrorMessage as errorMessage, formatError } from "@/lib/extractErrorMessage";
 import { profileLocalStorage } from "@/lib/profileStorage";
 import { formatDateTime } from "@/lib/formatDate";
+import { refreshFoldersAfterSyncStart } from "@/lib/syncStart";
+import { useUIStore } from "@/stores/ui.store";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import { SettingsNotice, SettingsSection } from "./SettingsLayout";
@@ -62,6 +68,11 @@ export default function CloudSyncTab() {
     profileLocalStorage.getItem(LAST_BACKUP_KEY),
   );
 
+  /** Asks before a manual backup replaces another device's backup. */
+  const [overwriteRequest, setOverwriteRequest] = useState<RemoteBackupInfo | null>(null);
+  /** Automatic backup is on hold because of this backup. */
+  const [autoConflict, setAutoConflict] = useState<RemoteBackupInfo | null>(null);
+
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [autoInterval, setAutoInterval] = useState(60);
   const [autoLoaded, setAutoLoaded] = useState(false);
@@ -76,6 +87,7 @@ export default function CloudSyncTab() {
         setStoredServer({ url: config.url, username: config.username });
         setAutoEnabled(config.enabled);
         setAutoInterval(config.interval_minutes);
+        setAutoConflict(config.enabled ? config.conflict ?? null : null);
         if (config.has_secret_passphrase) {
           setIncludeSecrets(true);
           setHasStoredPassphrase(true);
@@ -84,6 +96,17 @@ export default function CloudSyncTab() {
       }
       setAutoLoaded(true);
     }).catch(() => setAutoLoaded(true));
+  }, []);
+
+  // A scheduled backup can hit or clear a conflict while this page is open.
+  useEffect(() => {
+    const listeners = [
+      listen<RemoteBackupInfo>("cloud-sync:auto-backup-conflict", (event) => setAutoConflict(event.payload)),
+      listen("cloud-sync:auto-backup-complete", () => setAutoConflict(null)),
+    ];
+    return () => {
+      for (const listener of listeners) void listener.then((unlisten) => unlisten());
+    };
   }, []);
 
   const storedPasswordApplies =
@@ -151,6 +174,9 @@ export default function CloudSyncTab() {
         interval_minutes: autoInterval,
         enabled: autoEnabled,
       });
+      if (!autoEnabled || storedServer?.url !== url || storedServer?.username !== username) {
+        setAutoConflict(null);
+      }
       setHasStoredPassword(Boolean(password) || storedPasswordApplies);
       setStoredServer({ url, username });
       if (includeSecrets && secretPassphrase.trim()) {
@@ -198,17 +224,23 @@ export default function CloudSyncTab() {
     }
   }
 
-  async function handleBackup() {
+  async function handleBackup(overwrite = false) {
     setBacking(true);
     setStatusMsg("");
     try {
       requireSecretPassphrase();
-      await backupToWebdav(
+      const { conflict } = await backupToWebdav(
         url,
         username,
         password,
         includeSecrets ? secretPassphrase : undefined,
+        overwrite,
       );
+      if (conflict) {
+        setOverwriteRequest(conflict);
+        return;
+      }
+      setAutoConflict(null);
       const now = new Date().toISOString();
       profileLocalStorage.setItem(LAST_BACKUP_KEY, now);
       setLastBackup(now);
@@ -227,12 +259,13 @@ export default function CloudSyncTab() {
   const [restoreRequest, setRestoreRequest] = useState<RestoreRequest | null>(null);
   const [pendingFileImport, setPendingFileImport] = useState<RestoreRequest | null>(null);
 
-  useEffect(() => {
+  /** Continue an import that was waiting for the passphrase, once it is typed in full. */
+  function resumePendingFileImport() {
     if (!pendingFileImport || restoreRequest || !secretPassphrase.trim()) return;
     setStatusMsg("");
     setRestoreRequest(pendingFileImport);
     setPendingFileImport(null);
-  }, [pendingFileImport, restoreRequest, secretPassphrase]);
+  }
 
   /** Validates the passphrase used to create a new backup. */
   function requireSecretPassphrase() {
@@ -368,6 +401,8 @@ export default function CloudSyncTab() {
       setStatusType("success");
       // Refresh all cached data to reflect restored state
       await queryClient.invalidateQueries();
+      if (request.preview.exported_at === autoConflict?.exported_at) setAutoConflict(null);
+      if (request.preview.has_encrypted_secrets) await startRestoredAccounts();
     } catch (err: unknown) {
       setStatusMsg(
         t("cloudSync.restoreFailed", { error: errorMessage(err) }),
@@ -375,6 +410,22 @@ export default function CloudSyncTab() {
       setStatusType("error");
     } finally {
       setRestoring(false);
+    }
+  }
+
+  /** Restored accounts would otherwise wait for the window to regain focus. */
+  async function startRestoredAccounts() {
+    try {
+      const accounts = await listAccounts();
+      const { pollInterval } = useUIStore.getState();
+      for (const account of accounts) {
+        startSync(account.id, pollInterval).catch((err) =>
+          console.warn("Sync after restore failed (will retry later):", err),
+        );
+        refreshFoldersAfterSyncStart(queryClient, account.id);
+      }
+    } catch (err) {
+      console.warn("Could not start sync after restore:", err);
     }
   }
 
@@ -530,6 +581,10 @@ export default function CloudSyncTab() {
             type="password"
             value={secretPassphrase}
             onChange={(e) => setSecretPassphrase(e.target.value)}
+            onBlur={resumePendingFileImport}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") resumePendingFileImport();
+            }}
             disabled={savingAutoConfig}
             placeholder={
               hasStoredPassphrase
@@ -569,7 +624,7 @@ export default function CloudSyncTab() {
           }}
         />
         <div className="settings-actions">
-          <Button variant="primary" onClick={handleBackup} disabled={anyLoading}>
+          <Button variant="primary" onClick={() => void handleBackup()} disabled={anyLoading}>
             {backing ? t("common.saving") : t("cloudSync.backup", "Backup Settings")}
           </Button>
           <Button onClick={handleRestoreClick} disabled={anyLoading}>
@@ -606,8 +661,36 @@ export default function CloudSyncTab() {
         />
       )}
 
+      {overwriteRequest && (
+        <ConfirmDialog
+          title={t("cloudSync.overwriteTitle", "Replace another device's backup?")}
+          message={t("cloudSync.overwriteMessage", {
+            defaultValue:
+              "The backup on the server was made by another device on {{date}} and includes {{accounts}} account(s). Replacing it permanently removes anything only that backup has. To keep it, cancel and restore it on this device first.",
+            date: formatDateTime(overwriteRequest.exported_at),
+            accounts: overwriteRequest.account_count,
+          })}
+          confirmLabel={t("cloudSync.overwriteAction", "Replace backup")}
+          destructive
+          onCancel={() => setOverwriteRequest(null)}
+          onConfirm={() => {
+            setOverwriteRequest(null);
+            void handleBackup(true);
+          }}
+        />
+      )}
+
       {autoLoaded && (
         <SettingsSection title={t("cloudSync.autoBackup", "Automatic Backup")}>
+          {autoConflict && (
+            <SettingsNotice tone="warning" role="status">
+              {t("cloudSync.autoBackupConflict", {
+                defaultValue:
+                  "Automatic backup is on hold. The server has a backup made by another device on {{date}}. Restore it above to bring its contents here, or choose Backup Settings to replace it.",
+                date: formatDateTime(autoConflict.exported_at),
+              })}
+            </SettingsNotice>
+          )}
           <Checkbox
             checked={autoEnabled}
             onChange={(e) => setAutoEnabled(e.target.checked)}

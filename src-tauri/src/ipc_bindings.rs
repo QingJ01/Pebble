@@ -61,6 +61,8 @@ fn render() -> String {
         pebble_translate::types::BilingualSegment,
         // src-tauri command types
         crate::commands::accounts::AddAccountRequest,
+        crate::commands::backup_guard::RemoteBackupInfo,
+        crate::commands::backup_guard::BackupUploadResult,
         crate::commands::network::AccountProxyMode,
         crate::commands::network::AccountProxySetting,
         crate::commands::diagnostics::AppLogSnapshot,

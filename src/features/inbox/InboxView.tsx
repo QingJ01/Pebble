@@ -34,6 +34,7 @@ const EMPTY_THREADS: ThreadSummary[] = [];
 export default function InboxView() {
   const { t } = useTranslation();
   const setActiveView = useUIStore((s) => s.setActiveView);
+  const setSettingsTab = useUIStore((s) => s.setSettingsTab);
   const activeFolderId = useMailStore((s) => s.activeFolderId);
   const activeAccountId = useMailStore((s) => s.activeAccountId);
   const selectedMessageId = useMailStore((s) => s.selectedMessageId);
@@ -153,9 +154,27 @@ export default function InboxView() {
         <p className="mail-empty-state__detail">
           {t("inbox.addAccountHint", "Add an email account to get started")}
         </p>
-        <Button variant="primary" onClick={() => setActiveView("settings")}>
-          {t("settings.addAccount", "Add Account")}
-        </Button>
+        <div className="settings-actions">
+          <Button
+            variant="primary"
+            onClick={() => {
+              setSettingsTab("accounts");
+              setActiveView("settings");
+            }}
+          >
+            {t("settings.addAccount", "Add Account")}
+          </Button>
+          {accounts.length === 0 && (
+            <Button
+              onClick={() => {
+                setSettingsTab("cloudSync");
+                setActiveView("settings");
+              }}
+            >
+              {t("inbox.restoreFromBackup", "Restore from backup")}
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
