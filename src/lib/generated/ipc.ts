@@ -186,7 +186,11 @@ account_id: string, subject: string, snippet: string, last_date: number, message
 /**
  * Distinct senders, oldest first: display name, else address.
  */
-participants: Array<string>, has_attachments: boolean, };
+participants: Array<string>, 
+/**
+ * The address of each entry of `participants`, in the same order.
+ */
+participant_addresses: Array<string>, has_attachments: boolean, };
 
 export type TrackerInfo = { domain: string, tracker_type: string, };
 

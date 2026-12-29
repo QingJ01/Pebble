@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Star, StarOff, Paperclip, Mail, MailOpen, Archive, Trash2, Reply, MessageSquare, FolderInput } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import type { Folder, ThreadSummary } from "@/lib/api";
 import { batchStar, listThreadMessages, updateThreadReadFlagsInFolders } from "@/lib/api";
 import { toastError, useToastStore } from "@/stores/toast.store";
@@ -147,8 +148,12 @@ function ThreadItem({ thread, isSelected, onClick, folderIds, folderRole, tabInd
   const readToggleLabel = hasUnread
     ? t("messageActions.markThreadRead", "Mark thread as read")
     : t("messageActions.markThreadUnread", "Mark thread as unread");
-  const participantText = thread.participants.slice(0, 3).join(", ") +
-    (thread.participants.length > 3 ? ` +${thread.participants.length - 3}` : "");
+  const { nameOf, fullNameOf } = useContactNames();
+  const participantsText = (label: typeof nameOf) =>
+    thread.participants
+      .slice(0, 3)
+      .map((name, index) => label(name, thread.participant_addresses[index] ?? ""))
+      .join(", ") + (thread.participants.length > 3 ? ` +${thread.participants.length - 3}` : "");
   const subject = thread.subject || t("inbox.noSubject");
 
   const menuItems: ContextMenuItem[] = [
@@ -209,8 +214,8 @@ function ThreadItem({ thread, isSelected, onClick, folderIds, folderRole, tabInd
     >
       <div className="mail-row__line">
         <span className="mail-row__primary">
-          <span className="mail-row__ellipsis" title={participantText}>
-            {participantText}
+          <span className="mail-row__ellipsis" title={participantsText(fullNameOf)}>
+            {participantsText(nameOf)}
             {thread.message_count > 1 && (
               <span className="mail-row__count">({thread.message_count})</span>
             )}

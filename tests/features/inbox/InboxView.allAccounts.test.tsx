@@ -210,8 +210,8 @@ describe("InboxView all accounts", () => {
     mocks.mailState.threadView = true;
     mocks.useThreadsQuery.mockReturnValue({
       data: [
-        { thread_id: "t-1", account_id: "account-1", subject: "One", snippet: "", last_date: 1, message_count: 1, unread_count: 0, is_starred: false, participants: ["a"], has_attachments: false },
-        { thread_id: "t-2", account_id: "account-2", subject: "Two", snippet: "", last_date: 1, message_count: 1, unread_count: 0, is_starred: false, participants: ["b"], has_attachments: false },
+        { thread_id: "t-1", account_id: "account-1", subject: "One", snippet: "", last_date: 1, message_count: 1, unread_count: 0, is_starred: false, participants: ["a"], participant_addresses: ["a@example.com"], has_attachments: false },
+        { thread_id: "t-2", account_id: "account-2", subject: "Two", snippet: "", last_date: 1, message_count: 1, unread_count: 0, is_starred: false, participants: ["b"], participant_addresses: ["b@example.com"], has_attachments: false },
       ],
       isLoading: false,
     });

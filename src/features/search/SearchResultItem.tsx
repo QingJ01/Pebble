@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import { formatListDate } from "@/lib/formatDate";
 import type { SearchHit, Message } from "@/lib/api";
 import type { BadgeAccount } from "@/hooks/useAccountBadges";
@@ -37,8 +38,10 @@ interface Props {
 export default function SearchResultItem({ hit, message, isSelected, onClick, query = "", tabIndex = 0, onRowFocus, account }: Props) {
   const { t, i18n } = useTranslation();
   const subject = hit.subject || message?.subject || hit.snippet || t("common.noSubject");
-  // Sender name like the message list, falling back to the address.
-  const from = hit.from_name || message?.from_name || hit.from_address || message?.from_address || "";
+  // Sender name like the message list.
+  const { nameOf, fullNameOf } = useContactNames();
+  const fromName = hit.from_name || message?.from_name;
+  const fromAddress = hit.from_address || message?.from_address || "";
   const date = (hit.date || message?.date) ? formatListDate(hit.date || message!.date, i18n?.language) : "";
 
   return (
@@ -59,7 +62,7 @@ export default function SearchResultItem({ hit, message, isSelected, onClick, qu
     >
       <div className="mail-row__line">
         <span className="mail-row__primary">
-          <span className="mail-row__ellipsis" title={from}>{highlightTerms(from, query)}</span>
+          <span className="mail-row__ellipsis" title={fullNameOf(fromName, fromAddress)}>{highlightTerms(nameOf(fromName, fromAddress), query)}</span>
         </span>
         {(date || account) && (
           <div className="mail-row__meta">

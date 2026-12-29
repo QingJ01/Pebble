@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { getContactByEmail, listContacts, type Contact } from "@/lib/api";
+import { getContactByEmail, listContactNames, listContacts, type Contact, type KnownContact } from "@/lib/api";
 
 export const contactsQueryRoot = ["contacts"] as const;
 export const contactSuggestionsQueryRoot = ["contact-suggestions"] as const;
@@ -24,6 +24,9 @@ export const contactByAddressQueryKey = (address: string) => [
   "by-address",
   address.trim().toLowerCase(),
 ] as const;
+
+/** Under the contacts root, so any change to contacts refreshes the names. */
+export const contactNamesQueryKey = [...contactsQueryRoot, "names"] as const;
 
 export const contactSuggestionsQueryKey = (accountId: string, query: string) =>
   ["contact-suggestions", accountId, query] as const;
@@ -77,4 +80,23 @@ export function useContactByAddressQuery(address: string, enabled = true) {
     enabled: enabled && normalizedAddress.length > 0,
     staleTime: 5 * 60_000,
   });
+}
+
+/** Saved contact names by lower-cased address. */
+export function useContactNamesQuery() {
+  return useQuery({
+    queryKey: contactNamesQueryKey,
+    queryFn: listContactNames,
+    select: contactNameIndex,
+    staleTime: 5 * 60_000,
+  });
+}
+
+// Defined outside the hook: `select` runs again only for new data.
+function contactNameIndex(contacts: KnownContact[]): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const { name, address } of contacts) {
+    if (name?.trim()) names.set(address.trim().toLowerCase(), name.trim());
+  }
+  return names;
 }

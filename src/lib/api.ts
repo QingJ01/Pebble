@@ -860,6 +860,11 @@ export async function listContacts(
   return invoke<Contact[]>("list_contacts", { query, favoriteOnly, limit, offset });
 }
 
+/** Every saved contact's name, once per (lower-cased) address. */
+export async function listContactNames(): Promise<KnownContact[]> {
+  return invoke<KnownContact[]>("list_contact_names");
+}
+
 export async function getContactByEmail(address: string): Promise<Contact | null> {
   return invoke<Contact | null>("get_contact_by_email", { address });
 }

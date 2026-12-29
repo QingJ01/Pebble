@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useContactNames } from "@/hooks/useContactNames";
 import { getRenderedHtml } from "@/lib/api";
 import type { Message, PrivacyMode, RenderedHtml } from "@/lib/api";
 import { queryClient } from "@/lib/query-client";
@@ -35,8 +36,10 @@ function formatFullDate(timestamp: number, language?: string): string {
 
 export default function ThreadMessageBubble({ message, defaultExpanded = false }: Props) {
   const { t, i18n } = useTranslation();
+  const { nameOf } = useContactNames();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [rendered, setRendered] = useState<(RenderedHtml & { privacyMode: PrivacyMode }) | null>(null);
+  const senderName = nameOf(message.from_name, message.from_address);
   const contactParticipantsGroups = [
     { label: t("thread.to", "To:"), participants: message.to_list ?? [] },
     { label: t("thread.cc", "Cc:"), participants: message.cc_list ?? [] },
@@ -71,7 +74,7 @@ export default function ThreadMessageBubble({ message, defaultExpanded = false }
           ? <ChevronDown size={14} className="thread-bubble__chevron" aria-hidden="true" />
           : <ChevronRight size={14} className="thread-bubble__chevron" aria-hidden="true" />}
         <span className="thread-bubble__sender">
-          {message.from_name || message.from_address}
+          {senderName}
         </span>
         <span className="thread-bubble__date">
           {formatFullDate(message.date, i18n?.language)}
@@ -85,9 +88,9 @@ export default function ThreadMessageBubble({ message, defaultExpanded = false }
           <div className="reader-sender-card">
             <div className="reader-sender-card__line">
               <span className="reader-sender-card__name">
-                {message.from_name || message.from_address}
+                {senderName}
               </span>
-              {message.from_name && (
+              {senderName !== message.from_address && (
                 <span className="reader-sender-card__address">
                   &lt;{message.from_address}&gt;
                 </span>

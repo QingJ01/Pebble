@@ -26,6 +26,7 @@ const defaultThreads: ThreadSummary[] = [{
   unread_count: 0,
   is_starred: false,
   participants: ["sender@example.com"],
+  participant_addresses: ["sender@example.com"],
   has_attachments: false,
 }];
 

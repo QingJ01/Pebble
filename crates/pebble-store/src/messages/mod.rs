@@ -682,8 +682,9 @@ struct ThreadAccumulator {
     starred: bool,
     has_attachments: bool,
     participants: Vec<String>,
+    participant_addresses: Vec<String>,
     /// Lower-cased sender addresses already in `participants`.
-    participant_addresses: HashSet<String>,
+    seen_addresses: HashSet<String>,
 }
 
 impl Store {

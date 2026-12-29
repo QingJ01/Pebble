@@ -505,10 +505,9 @@ impl Store {
                 let from_name: String = row.get::<_, Option<String>>(10)?.unwrap_or_default();
                 let from_address = from_address.trim();
                 if !from_address.is_empty()
-                    && acc
-                        .participant_addresses
-                        .insert(from_address.to_ascii_lowercase())
+                    && acc.seen_addresses.insert(from_address.to_ascii_lowercase())
                 {
+                    acc.participant_addresses.push(from_address.to_string());
                     let name = from_name.trim();
                     acc.participants.push(if name.is_empty() {
                         from_address.to_string()
@@ -535,6 +534,7 @@ impl Store {
                         unread_count: acc.unread,
                         is_starred: acc.starred,
                         participants: acc.participants,
+                        participant_addresses: acc.participant_addresses,
                         has_attachments: acc.has_attachments,
                     })
                 })

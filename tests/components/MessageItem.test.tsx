@@ -468,7 +468,7 @@ describe("MessageItem", () => {
     );
 
     expect(screen.getByText("Sender").closest(".mail-row__primary")).toBeTruthy();
-    expect(screen.getByText("Sender").getAttribute("title")).toBe("Sender");
+    expect(screen.getByText("Sender").getAttribute("title")).toBe("Sender <sender@example.com>");
     expect(screen.getByText("Archived message").className).toContain("mail-row__subject");
     expect(screen.getByText("Archived message").getAttribute("title")).toBe("Archived message");
     expect(screen.getByRole("option").className).not.toContain("message-list-row--unread");
