@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import {
   testWebdavConnection,
@@ -95,6 +96,17 @@ export default function CloudSyncTab() {
       }
       setAutoLoaded(true);
     }).catch(() => setAutoLoaded(true));
+  }, []);
+
+  // A scheduled backup can hit or clear a conflict while this page is open.
+  useEffect(() => {
+    const listeners = [
+      listen<RemoteBackupInfo>("cloud-sync:auto-backup-conflict", (event) => setAutoConflict(event.payload)),
+      listen("cloud-sync:auto-backup-complete", () => setAutoConflict(null)),
+    ];
+    return () => {
+      for (const listener of listeners) void listener.then((unlisten) => unlisten());
+    };
   }, []);
 
   const storedPasswordApplies =

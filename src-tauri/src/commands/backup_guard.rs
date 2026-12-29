@@ -158,31 +158,45 @@ pub(crate) fn find_conflict(
     })
 }
 
+/// Whether everything in `remote` is in `local` with the same contents. An
+/// entry that differs may have been edited on another device, so it counts as
+/// missing. Credentials are encrypted and can only be compared by number.
 fn contains_all_of(local: &SettingsBackup, remote: &SettingsBackup) -> bool {
-    fn ids(backup: &SettingsBackup) -> HashSet<(&'static str, &str)> {
-        let accounts = backup.accounts.iter().map(|a| ("account", a.id.as_str()));
-        let rules = backup.rules.iter().map(|r| ("rule", r.id.as_str()));
-        let cards = backup
-            .kanban_cards
+    fn entries<T: Serialize>(items: &[T]) -> Option<HashSet<String>> {
+        items
             .iter()
-            .map(|c| ("card", c.message_id.as_str()));
-        let notes = backup
-            .kanban_context_notes
-            .keys()
-            .map(|id| ("note", id.as_str()));
-        let contacts = backup
-            .contacts
-            .iter()
-            .flatten()
-            .map(|c| ("contact", c.id.as_str()));
-        accounts
-            .chain(rules)
-            .chain(cards)
-            .chain(notes)
-            .chain(contacts)
+            .map(|i| serde_json::to_string(i).ok())
             .collect()
     }
-    ids(remote).is_subset(&ids(local))
+    fn covers<T: Serialize>(local: &[T], remote: &[T]) -> bool {
+        matches!(
+            (entries(local), entries(remote)),
+            (Some(local), Some(remote)) if remote.is_subset(&local)
+        )
+    }
+    let covers_secrets = match (&remote.encrypted_secrets, &local.encrypted_secrets) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(_), Some(_)) => match (&remote.secret_summary, &local.secret_summary) {
+            (Some(remote), Some(local)) => {
+                remote.account_auth_count <= local.account_auth_count
+                    && (!remote.has_translate_config || local.has_translate_config)
+            }
+            _ => false,
+        },
+    };
+    covers_secrets
+        && covers(&local.accounts, &remote.accounts)
+        && covers(&local.rules, &remote.rules)
+        && covers(&local.kanban_cards, &remote.kanban_cards)
+        && covers(
+            local.contacts.as_deref().unwrap_or_default(),
+            remote.contacts.as_deref().unwrap_or_default(),
+        )
+        && remote
+            .kanban_context_notes
+            .iter()
+            .all(|(id, note)| local.kanban_context_notes.get(id) == Some(note))
 }
 
 #[cfg(test)]
@@ -268,6 +282,43 @@ mod tests {
         // come from another device that still runs an older version.
         sync.record_upload();
         assert!(find_conflict(&sync, &own, &local).is_some());
+    }
+
+    #[test]
+    fn unmarked_backup_with_different_contents_or_more_credentials_is_a_conflict() {
+        let sync = BackupSyncState::new();
+        let local = backup(None, 20, &["a"]);
+        let conflicts = |remote: &SettingsBackup, local: &SettingsBackup| {
+            find_conflict(&sync, &bytes(remote), local).is_some()
+        };
+
+        let mut renamed = backup(None, 10, &["a"]);
+        renamed.accounts[0].display_name = "Edited elsewhere".into();
+        assert!(conflicts(&renamed, &local));
+
+        let mut with_note = backup(None, 10, &["a"]);
+        with_note
+            .kanban_context_notes
+            .insert("m1".into(), "theirs".into());
+        let mut other_note = local.clone();
+        other_note
+            .kanban_context_notes
+            .insert("m1".into(), "ours".into());
+        assert!(conflicts(&with_note, &other_note));
+        assert!(!conflicts(&with_note, &with_note));
+
+        let with_secrets = |count| {
+            let mut backup = backup(None, 10, &["a"]);
+            backup.encrypted_secrets = Some(serde_json::json!({}));
+            backup.secret_summary = Some(pebble_store::cloud_sync::BackupSecretSummary {
+                account_auth_count: count,
+                has_translate_config: false,
+            });
+            backup
+        };
+        assert!(conflicts(&with_secrets(1), &local));
+        assert!(conflicts(&with_secrets(2), &with_secrets(1)));
+        assert!(!conflicts(&with_secrets(1), &with_secrets(1)));
     }
 
     #[test]

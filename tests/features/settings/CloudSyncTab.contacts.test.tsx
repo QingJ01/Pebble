@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   previewWebdavBackup: vi.fn(),
   loadAutoBackupConfig: vi.fn(),
   invalidateQueries: vi.fn(),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -19,6 +20,13 @@ vi.mock("react-i18next", () => ({
       return value;
     },
   }),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.listeners.set(name, handler);
+    return Promise.resolve(() => {});
+  },
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -122,6 +130,17 @@ describe("CloudSyncTab contact backups", () => {
     });
     render(<CloudSyncTab />);
     expect(await screen.findByText("cloudSync.autoBackupConflict")).toBeTruthy();
+  });
+
+  it("shows and clears the hold while the page is open", async () => {
+    render(<CloudSyncTab />);
+    await screen.findByText("Automatic Backup");
+    const emit = (name: string, payload?: unknown) => act(() => mocks.listeners.get(name)!({ payload }));
+
+    emit("cloud-sync:auto-backup-conflict", { exported_at: 1_700_000_000, account_count: 2 });
+    expect(screen.getByText("cloudSync.autoBackupConflict")).toBeTruthy();
+    emit("cloud-sync:auto-backup-complete");
+    expect(screen.queryByText("cloudSync.autoBackupConflict")).toBeNull();
   });
 
   it("continues a file import only once the password is typed in full", async () => {
