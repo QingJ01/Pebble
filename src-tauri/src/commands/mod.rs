@@ -6,6 +6,7 @@ pub mod agent_model;
 pub mod appearance;
 pub mod attachments;
 pub mod autostart;
+pub mod backup_guard;
 pub mod batch;
 pub mod chatgpt;
 pub mod cloud_sync;

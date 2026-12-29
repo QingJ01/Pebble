@@ -1,8 +1,11 @@
 use crate::commands::agent_model::AssistantSelection;
+use crate::commands::backup_guard::{
+    self, BackupUploadResult, RemoteBackupInfo, BACKUP_SYNC_STATE_KEY,
+};
 use crate::commands::encrypted_store::ACTIVE_TRANSLATE_CONFIG_ID;
 use crate::commands::encrypted_store::{
     encrypt_account_auth_data, encrypt_secure_user_data, load_account_auth_data,
-    load_secure_user_data, store_secure_user_data,
+    load_secure_user_data, lock_secure_user_data_key, store_secure_user_data,
 };
 use crate::commands::kanban::{
     encrypt_kanban_context_notes_for_state, load_kanban_context_notes_for_state,
@@ -297,19 +300,65 @@ fn provider_slug(provider: &pebble_core::ProviderType) -> &'static str {
     }
 }
 
-fn build_backup_data(
+fn build_backup(
     state: &AppState,
+    device_id: String,
     secret_passphrase: Option<BackupPassphrase>,
-) -> std::result::Result<Vec<u8>, PebbleError> {
+) -> std::result::Result<SettingsBackup, PebbleError> {
     let exported = state.store.export_settings()?;
     let mut backup: SettingsBackup = serde_json::from_slice(&exported)
         .map_err(|e| PebbleError::Internal(format!("Failed to build backup payload: {e}")))?;
     backup.kanban_context_notes = load_kanban_context_notes_for_state(state)?;
+    backup.device_id = Some(device_id);
     attach_encrypted_secrets(state, &mut backup, secret_passphrase)?;
-    serialize_backup(&backup)
+    Ok(backup)
 }
 
-fn restore_backup_data(
+/// Where backups are stored; a trait so tests can stand in for the server.
+trait BackupRemote {
+    async fn fetch(&self) -> std::result::Result<Option<Vec<u8>>, PebbleError>;
+    async fn put(&self, data: &[u8]) -> std::result::Result<(), PebbleError>;
+}
+
+impl BackupRemote for WebDavClient {
+    async fn fetch(&self) -> std::result::Result<Option<Vec<u8>>, PebbleError> {
+        self.download_if_exists(SETTINGS_BACKUP_FILENAME).await
+    }
+
+    async fn put(&self, data: &[u8]) -> std::result::Result<(), PebbleError> {
+        self.upload(SETTINGS_BACKUP_FILENAME, data).await
+    }
+}
+
+/// Upload a backup unless that would replace one from another device that this
+/// device has not restored. `overwrite` skips the check: the user agreed.
+async fn upload_backup(
+    state: &AppState,
+    remote: &impl BackupRemote,
+    secret_passphrase: Option<BackupPassphrase>,
+    overwrite: bool,
+) -> std::result::Result<Option<RemoteBackupInfo>, PebbleError> {
+    let _guard = lock_secure_user_data_key(state, BACKUP_SYNC_STATE_KEY).await;
+    let mut sync = backup_guard::load_or_create_state(state)?;
+    let backup = build_backup(state, sync.device_id.clone(), secret_passphrase)?;
+    let data = serialize_backup(&backup)?;
+    if !overwrite {
+        let existing = remote.fetch().await?;
+        if let Some(conflict) =
+            existing.and_then(|data| backup_guard::find_conflict(&sync, &data, &backup))
+        {
+            sync.conflict = Some(conflict.clone());
+            backup_guard::save_state(state, &sync)?;
+            return Ok(Some(conflict));
+        }
+    }
+    remote.put(&data).await?;
+    sync.record_upload();
+    backup_guard::save_state(state, &sync)?;
+    Ok(None)
+}
+
+async fn restore_backup_data(
     state: &AppState,
     data: &[u8],
     secret_passphrase: Option<String>,
@@ -328,6 +377,18 @@ fn restore_backup_data(
     state
         .store
         .import_settings_with_private_data(data, private_data)?;
+    // The restore itself succeeded; without this record the next backup only
+    // asks before replacing the file.
+    let recorded = {
+        let _guard = lock_secure_user_data_key(state, BACKUP_SYNC_STATE_KEY).await;
+        backup_guard::load_or_create_state(state).and_then(|mut sync| {
+            sync.record_restore(&backup);
+            backup_guard::save_state(state, &sync)
+        })
+    };
+    if let Err(error) = recorded {
+        tracing::warn!("[backup] could not record the restored backup: {error}");
+    }
     if restored_secrets {
         return Ok(
             "Settings backup restored with saved credentials. Existing OAuth connections and mailboxes with local data were preserved."
@@ -405,22 +466,26 @@ pub async fn backup_to_webdav(
     username: String,
     password: String,
     secret_passphrase: Option<String>,
-) -> std::result::Result<String, PebbleError> {
+    overwrite: bool,
+) -> std::result::Result<BackupUploadResult, PebbleError> {
     let password = resolve_webdav_password(&state, &url, &username, password)?;
     let secret_passphrase = resolve_secret_passphrase(&state, secret_passphrase)?;
-    let data = build_backup_data(&state, secret_passphrase)?;
     let client = webdav_client(url, username, password)?;
-    client.upload(SETTINGS_BACKUP_FILENAME, &data).await?;
-    Ok("Settings backup completed successfully".to_string())
+    let conflict = upload_backup(&state, &client, secret_passphrase, overwrite).await?;
+    Ok(BackupUploadResult { conflict })
 }
 
 #[tauri::command]
-pub fn export_backup_file(
+pub async fn export_backup_file(
     state: State<'_, AppState>,
     secret_passphrase: Option<String>,
 ) -> std::result::Result<String, PebbleError> {
     let secret_passphrase = resolve_secret_passphrase(&state, secret_passphrase)?;
-    let data = build_backup_data(&state, secret_passphrase)?;
+    let device_id = {
+        let _guard = lock_secure_user_data_key(&state, BACKUP_SYNC_STATE_KEY).await;
+        backup_guard::load_or_create_state(&state)?.device_id
+    };
+    let data = serialize_backup(&build_backup(&state, device_id, secret_passphrase)?)?;
     String::from_utf8(data)
         .map_err(|e| PebbleError::Internal(format!("Backup JSON was not valid UTF-8: {e}")))
 }
@@ -431,14 +496,14 @@ pub fn preview_backup_file(data: String) -> std::result::Result<BackupPreview, P
 }
 
 #[tauri::command]
-pub fn import_backup_file(
+pub async fn import_backup_file(
     state: State<'_, AppState>,
     data: String,
     secret_passphrase: Option<String>,
 ) -> std::result::Result<String, PebbleError> {
     let secret_passphrase =
         resolve_secret_passphrase(&state, secret_passphrase)?.map(|passphrase| passphrase.value);
-    restore_backup_data(&state, data.as_bytes(), secret_passphrase)
+    restore_backup_data(&state, data.as_bytes(), secret_passphrase).await
 }
 
 /// Download the backup and return a summary so the user can review the
@@ -470,7 +535,7 @@ pub async fn restore_from_webdav(
         resolve_secret_passphrase(&state, secret_passphrase)?.map(|passphrase| passphrase.value);
     let client = webdav_client(url, username, password)?;
     let data = client.download(SETTINGS_BACKUP_FILENAME).await?;
-    restore_backup_data(&state, &data, secret_passphrase)
+    restore_backup_data(&state, &data, secret_passphrase).await
 }
 
 const AUTO_BACKUP_CONFIG_KEY: &str = "auto-backup-config";
@@ -514,6 +579,8 @@ pub struct AutoBackupConfigView {
     pub secret_passphrase_is_weak: bool,
     pub interval_minutes: u64,
     pub enabled: bool,
+    /// Another device's backup on the server that automatic backup won't replace.
+    pub conflict: Option<RemoteBackupInfo>,
 }
 
 impl From<&AutoBackupConfig> for AutoBackupConfigView {
@@ -534,6 +601,7 @@ impl From<&AutoBackupConfig> for AutoBackupConfigView {
             ),
             interval_minutes: config.interval_minutes,
             enabled: config.enabled,
+            conflict: None,
         }
     }
 }
@@ -577,7 +645,7 @@ fn merge_auto_backup_config(
 }
 
 #[tauri::command]
-pub fn save_auto_backup_config(
+pub async fn save_auto_backup_config(
     state: State<'_, AppState>,
     config: AutoBackupConfig,
 ) -> std::result::Result<(), PebbleError> {
@@ -586,19 +654,34 @@ pub fn save_auto_backup_config(
     let stored = load_auto_backup_config_inner(&state.store, &state.crypto)
         .ok()
         .flatten();
+    let server_changed = stored
+        .as_ref()
+        .is_some_and(|stored| stored.url != config.url || stored.username != config.username);
     let config = merge_auto_backup_config(config, stored)?;
     let json = serde_json::to_vec(&config)
         .map_err(|e| PebbleError::Internal(format!("Failed to serialize config: {e}")))?;
-    store_secure_user_data(&state.crypto, &state.store, AUTO_BACKUP_CONFIG_KEY, &json)
+    store_secure_user_data(&state.crypto, &state.store, AUTO_BACKUP_CONFIG_KEY, &json)?;
+    if server_changed {
+        // A conflict found on the previous server says nothing about this one.
+        let _guard = lock_secure_user_data_key(&state, BACKUP_SYNC_STATE_KEY).await;
+        if let Some(mut sync) = backup_guard::load_state(&state)? {
+            sync.conflict = None;
+            backup_guard::save_state(&state, &sync)?;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn load_auto_backup_config(
     state: State<'_, AppState>,
 ) -> std::result::Result<Option<AutoBackupConfigView>, PebbleError> {
-    Ok(load_auto_backup_config_inner(&state.store, &state.crypto)?
-        .as_ref()
-        .map(AutoBackupConfigView::from))
+    let Some(config) = load_auto_backup_config_inner(&state.store, &state.crypto)? else {
+        return Ok(None);
+    };
+    let mut view = AutoBackupConfigView::from(&config);
+    view.conflict = backup_guard::load_state(&state)?.and_then(|sync| sync.conflict);
+    Ok(Some(view))
 }
 
 fn load_auto_backup_config_inner(
@@ -657,21 +740,25 @@ pub async fn run_auto_backup_worker(app: tauri::AppHandle) {
         }
 
         tracing::info!("[auto-backup] starting scheduled WebDAV backup");
-        let backup_result: std::result::Result<(), PebbleError> = async {
+        let backup_result: std::result::Result<_, PebbleError> = async {
             // The stored passphrase may predate the 12-character minimum.
             let passphrase = config
                 .secret_passphrase
                 .clone()
                 .map(BackupPassphrase::stored);
-            let data = build_backup_data(&state, passphrase)?;
             let client = webdav_client(config.url, config.username, config.password)?;
-            client.upload(SETTINGS_BACKUP_FILENAME, &data).await?;
-            Ok(())
+            upload_backup(&state, &client, passphrase, false).await
         }
         .await;
 
         match backup_result {
-            Ok(()) => {
+            Ok(Some(conflict)) => {
+                // Check again after the usual interval, not every minute.
+                last_backup_at = Some(std::time::Instant::now());
+                tracing::warn!("[auto-backup] on hold: the server has another device's backup");
+                let _ = app.emit("cloud-sync:auto-backup-conflict", conflict);
+            }
+            Ok(None) => {
                 last_backup_at = Some(std::time::Instant::now());
                 tracing::info!("[auto-backup] backup completed successfully");
                 let _ = app.emit("cloud-sync:auto-backup-complete", ());
@@ -687,6 +774,65 @@ pub async fn run_auto_backup_worker(app: tauri::AppHandle) {
 mod tests {
     use super::*;
     use crate::commands::model_connections::ConnectionKind;
+
+    #[derive(Default)]
+    struct FakeRemote(std::sync::Mutex<Option<Vec<u8>>>);
+
+    impl BackupRemote for FakeRemote {
+        async fn fetch(&self) -> std::result::Result<Option<Vec<u8>>, PebbleError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        async fn put(&self, data: &[u8]) -> std::result::Result<(), PebbleError> {
+            *self.0.lock().unwrap() = Some(data.to_vec());
+            Ok(())
+        }
+    }
+
+    fn device() -> AppState {
+        let (snooze_stop_tx, _snooze_stop_rx) = std::sync::mpsc::channel();
+        AppState::new(
+            pebble_store::Store::open_in_memory().unwrap(),
+            pebble_search::TantivySearch::open_in_memory().unwrap(),
+            pebble_crypto::CryptoService::from_key([7; 32]),
+            snooze_stop_tx,
+            std::env::temp_dir().join(format!("pebble-backup-test-{}", pebble_core::new_id())),
+        )
+    }
+
+    #[tokio::test]
+    async fn two_devices_do_not_silently_replace_each_others_backup() {
+        let (a, b) = (device(), device());
+        let server = FakeRemote::default();
+        let contents = || server.0.lock().unwrap().clone().unwrap();
+
+        // A backs up twice without being asked.
+        for _ in 0..2 {
+            assert_eq!(upload_backup(&a, &server, None, false).await.unwrap(), None);
+        }
+        let from_a = contents();
+
+        // B must not replace it, and remembers why.
+        let conflict = upload_backup(&b, &server, None, false).await.unwrap();
+        assert!(conflict.is_some());
+        assert_eq!(contents(), from_a);
+        let saved = backup_guard::load_state(&b).unwrap().unwrap();
+        assert_eq!(saved.conflict, conflict);
+
+        // Restoring it lifts the hold.
+        restore_backup_data(&b, &from_a, None).await.unwrap();
+        assert_eq!(upload_backup(&b, &server, None, false).await.unwrap(), None);
+        let saved = backup_guard::load_state(&b).unwrap().unwrap();
+        assert_eq!(saved.conflict, None);
+
+        // Now A is the one that is behind, until the user chooses to overwrite.
+        assert!(upload_backup(&a, &server, None, false)
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(upload_backup(&a, &server, None, true).await.unwrap(), None);
+        assert_eq!(upload_backup(&a, &server, None, false).await.unwrap(), None);
+    }
 
     #[test]
     fn auto_backup_interval_accepts_only_supported_values() {

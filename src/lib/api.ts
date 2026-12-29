@@ -13,6 +13,8 @@ export type {
   AppLogSnapshot,
   Attachment,
   BackupPreview,
+  BackupUploadResult,
+  RemoteBackupInfo,
   ConnectionSecurity,
   Contact,
   ContactEmail,
@@ -56,6 +58,8 @@ import type {
   AppLogSnapshot,
   Attachment,
   BackupPreview,
+  BackupUploadResult,
+  RemoteBackupInfo,
   ConnectionSecurity,
   Contact,
   ContactInput,
@@ -772,8 +776,10 @@ export async function backupToWebdav(
   username: string,
   password: string,
   secretPassphrase?: string,
-): Promise<string> {
-  return invoke<string>("backup_to_webdav", { url, username, password, secretPassphrase });
+  /** Replace another device's backup; ask the user first. */
+  overwrite = false,
+): Promise<BackupUploadResult> {
+  return invoke<BackupUploadResult>("backup_to_webdav", { url, username, password, secretPassphrase, overwrite });
 }
 
 export async function previewWebdavBackup(url: string, username: string, password: string): Promise<BackupPreview> {
@@ -827,6 +833,8 @@ export interface AutoBackupConfigView {
   secret_passphrase_is_weak: boolean;
   interval_minutes: number;
   enabled: boolean;
+  /** Another device's backup on the server that automatic backup won't replace. */
+  conflict: RemoteBackupInfo | null;
 }
 
 export async function saveAutoBackupConfig(config: AutoBackupConfig): Promise<void> {

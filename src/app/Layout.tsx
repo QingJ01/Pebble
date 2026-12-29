@@ -29,6 +29,7 @@ import { useHeaderFirstSync } from "./useHeaderFirstSync";
 import { useTrayI18n } from "./useTrayI18n";
 import { useMailtoOpen } from "./useMailtoOpen";
 import { useAutoUpdateCheck } from "./useAutoUpdateCheck";
+import { useBackupConflictNotice } from "./useBackupConflictNotice";
 import AppBackground from "./AppBackground";
 import Button from "../components/ui/Button";
 import ErrorDiagnosticsButton from "../components/ErrorDiagnosticsButton";
@@ -100,6 +101,7 @@ export default function Layout() {
   useTrayI18n();
   useMailtoOpen();
   useAutoUpdateCheck();
+  useBackupConflictNotice();
 
   // Re-register commands when language changes
   useEffect(() => {

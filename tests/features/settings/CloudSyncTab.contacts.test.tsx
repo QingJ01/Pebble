@@ -35,10 +35,20 @@ vi.mock("@/lib/api", () => ({
   restoreFromWebdav: vi.fn(),
   saveAutoBackupConfig: vi.fn(),
   loadAutoBackupConfig: () => mocks.loadAutoBackupConfig(),
+  listAccounts: vi.fn(),
+  startSync: vi.fn(),
 }));
 
 import CloudSyncTab from "@/features/settings/CloudSyncTab";
-import { restoreFromWebdav } from "@/lib/api";
+import {
+  backupToWebdav,
+  importBackupFile,
+  listAccounts,
+  previewBackupFile,
+  restoreFromWebdav,
+  startSync,
+  type Account,
+} from "@/lib/api";
 
 describe("CloudSyncTab contact backups", () => {
   beforeEach(() => {
@@ -72,11 +82,66 @@ describe("CloudSyncTab contact backups", () => {
     const preview = await mocks.previewWebdavBackup();
     mocks.previewWebdavBackup.mockResolvedValue({ ...preview, has_encrypted_secrets: true, secret_account_count: 1 });
     vi.mocked(restoreFromWebdav).mockResolvedValue("Restored");
+    vi.mocked(listAccounts).mockResolvedValue([{ id: "restored" } as Account]);
+    vi.mocked(startSync).mockResolvedValue("started");
     render(<CloudSyncTab />);
     fireEvent.change(screen.getByPlaceholderText("Required for backing up or restoring secrets"), { target: { value: "test-passphrase" } });
     fireEvent.click(screen.getByRole("button", { name: "Restore Settings Backup" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Restore and overwrite" }));
     expect(await screen.findByText(/Existing OAuth connections and mailboxes with local data were preserved/)).toBeTruthy();
+    await vi.waitFor(() => expect(startSync).toHaveBeenCalledWith("restored", expect.anything()));
+  });
+
+  it("asks before replacing another device's backup", async () => {
+    vi.mocked(backupToWebdav)
+      .mockResolvedValueOnce({ conflict: { exported_at: 1_700_000_000, account_count: 2 } })
+      .mockResolvedValueOnce({ conflict: null });
+    render(<CloudSyncTab />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Backup Settings" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(backupToWebdav).toHaveBeenLastCalledWith("", "", "", undefined, false);
+    expect(screen.queryByText("cloudSync.backupSuccess")).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace backup" }));
+    expect(await screen.findByText("cloudSync.backupSuccess")).toBeTruthy();
+    expect(backupToWebdav).toHaveBeenLastCalledWith("", "", "", undefined, true);
+  });
+
+  it("explains why automatic backup is on hold", async () => {
+    mocks.loadAutoBackupConfig.mockResolvedValue({
+      url: "https://dav.example.com",
+      username: "user",
+      has_password: true,
+      has_secret_passphrase: false,
+      secret_passphrase_is_weak: false,
+      interval_minutes: 60,
+      enabled: true,
+      conflict: { exported_at: 1_700_000_000, account_count: 2 },
+    });
+    render(<CloudSyncTab />);
+    expect(await screen.findByText("cloudSync.autoBackupConflict")).toBeTruthy();
+  });
+
+  it("continues a file import only once the password is typed in full", async () => {
+    const preview = await mocks.previewWebdavBackup();
+    vi.mocked(previewBackupFile).mockResolvedValue({ ...preview, has_encrypted_secrets: true });
+    vi.mocked(importBackupFile).mockResolvedValue("Restored");
+    vi.mocked(listAccounts).mockResolvedValue([]);
+    const { container } = render(<CloudSyncTab />);
+    const file = new File(["{}"], "backup.json");
+    file.text = () => Promise.resolve("{}");
+    fireEvent.change(container.querySelector("input[type=file]")!, { target: { files: [file] } });
+    await screen.findByText(/Enter the backup encryption password before restoring/);
+
+    const passphrase = screen.getByPlaceholderText("Required for backing up or restoring secrets");
+    fireEvent.change(passphrase, { target: { value: "t" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.change(passphrase, { target: { value: "test-passphrase" } });
+    fireEvent.keyDown(passphrase, { key: "Enter" });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Restore and overwrite" }));
+    await vi.waitFor(() => expect(importBackupFile).toHaveBeenCalledWith("{}", "test-passphrase"));
   });
 });

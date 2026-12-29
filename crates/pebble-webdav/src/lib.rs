@@ -105,6 +105,13 @@ impl WebDavClient {
     /// the full body into memory — important for defending against malicious
     /// or corrupt files on the remote server.
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        self.download_if_exists(path)
+            .await?
+            .ok_or_else(|| PebbleError::Network("WebDAV GET returned 404".to_string()))
+    }
+
+    /// Like [`download`](Self::download), but `None` when the file does not exist.
+    pub async fn download_if_exists(&self, path: &str) -> Result<Option<Vec<u8>>> {
         let url = format!("{}/{}", self.url, path.trim_start_matches('/'));
         let mut resp = self
             .client
@@ -115,6 +122,9 @@ impl WebDavClient {
             .map_err(|e| PebbleError::Network(format!("WebDAV GET failed: {e}")))?;
 
         let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
         if !(200..300).contains(&status) {
             return Err(PebbleError::Network(format!(
                 "WebDAV GET returned {status}"
@@ -147,7 +157,7 @@ impl WebDavClient {
             }
             buf.extend_from_slice(&chunk);
         }
-        Ok(buf)
+        Ok(Some(buf))
     }
 }
 
@@ -290,6 +300,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_file_counts_as_absent() {
+        async fn get(response: &[u8]) -> Result<Option<Vec<u8>>> {
+            let mut webdav =
+                WebDavClient::new("https://example.com/dav".into(), "u".into(), "p".into())
+                    .unwrap();
+            webdav.url = serve_once(response.to_vec())
+                .trim_end_matches('/')
+                .to_string();
+            webdav.download_if_exists("backup.json").await
+        }
+        let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        assert_eq!(get(missing).await.unwrap(), None);
+        let found = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        assert_eq!(get(found).await.unwrap(), Some(b"{}".to_vec()));
+        let failed = b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        assert!(get(failed).await.is_err());
     }
 
     #[test]

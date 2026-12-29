@@ -48,6 +48,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("../../src/lib/api", () => ({
   setHeaderFirstSync: vi.fn().mockResolvedValue(undefined),
+  loadAutoBackupConfig: vi.fn().mockResolvedValue(null),
   setNotificationsEnabled: mocks.setNotificationsEnabled,
   syncTitlebarTheme: mocks.syncTitlebarTheme,
 }));

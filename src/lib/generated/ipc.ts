@@ -25,6 +25,8 @@ export type Attachment = { id: string, message_id: string, filename: string, mim
 
 export type BackupPreview = { version: number, exported_at: number, account_count: number, rule_count: number, kanban_card_count: number, kanban_note_count: number, contact_count: number, has_translate_config: boolean, has_encrypted_secrets: boolean, secret_account_count: number, has_translate_secret: boolean, size_bytes: number, };
 
+export type BackupUploadResult = { conflict: RemoteBackupInfo | null, };
+
 export type BatchMarkReadResult = { 
 /**
  * Messages whose local read state was updated immediately.
@@ -161,6 +163,8 @@ export type PendingMailOpsSummary = { pending_count: number, in_progress_count: 
 export type PrivacyMode = "Strict" | { "TrustSender": string } | "LoadOnce" | "Off";
 
 export type ProviderType = "imap" | "pop3" | "gmail" | "outlook";
+
+export type RemoteBackupInfo = { exported_at: number, account_count: number, };
 
 export type RenderedHtml = { html: string, trackers_blocked: Array<TrackerInfo>, images_blocked: number, };
 
