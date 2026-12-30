@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/109712" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/109712/daily" alt="QingJ01%2FPebble | Trendshift" width="250" height="55"/></a>
+  <a href="https://trendshift.io/repositories/109712" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Trendshift-%2312%20daily%20%C2%B7%20Oct%202026-d4714e?style=flat-square" alt="Trendshift: #12 daily, October 2026"></a>
 </p>
 
 <p align="center">
