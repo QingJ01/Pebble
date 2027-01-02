@@ -41,6 +41,7 @@ Pebble is a desktop mail client built with Rust, Tauri and React. Your mail, sea
 - **Quiet by default.** Remote images and trackers are blocked until you allow them, per message or per sender.
 - **Mail as a to-do list.** Snooze, rules, a Kanban board and undoable actions work together.
 - **Fast on big mailboxes.** Cursor-paged lists, streamed first syncs and a local full-text index.
+- **A built-in assistant, with AI when you turn it on.** Pebble keeps track of follow-ups, deadlines and mail waiting on you, right on your device. Connect a local or cloud model to chat about your mail, or let AI apps such as Claude Desktop read it over MCP, each one approved by you.
 
 > Sample data in the screenshots is made up.
 
@@ -65,19 +66,43 @@ Pebble is a desktop mail client built with Rust, Tauri and React. Your mail, sea
 - Recipient autocomplete from your address book and recent correspondents.
 - `mailto:` links from other apps open a new message; on Windows, Pebble can register as the default mail app (Settings → General).
 
+### Assistant and notifications
+
+- An **Assistant** view in the sidebar where Pebble speaks up on its own: a daily briefing, mail that seems to be waiting for your reply, follow-ups that got no answer, and deadlines found in Chinese and English mail, with one reminder before they're due. Answer with quick replies such as **Reply**, **Remind me tomorrow** or **Stop following**.
+- Follow a thread with the bell in the reader, or turn on "remind me if there's no reply in N days" when sending: Pebble tells you when they reply, or reminds you when they don't.
+- **Smart notifications** (Settings → Notifications): All new mail, Smart or Important only, for all accounts or per account. Smart notifies for people you've written to, replies to your mail, followed threads and VIPs; newsletters and unknown senders wait in the digest.
+- Quiet hours, VIPs and muted senders, and a log that says why each message did or didn't notify.
+- All of this runs on your device and needs no AI model.
+
+### AI (optional)
+
+- **Bring your own model.** Set up each AI service once in Settings → AI & Translation: any OpenAI-compatible endpoint, including local models in Ollama or LM Studio, or **Continue with ChatGPT** to use your ChatGPT Plus or Pro plan. The assistant and LLM translation each pick a connection and a model.
+- **Chat about your mail.** Ask the assistant to find mail, summarise a thread or draft a reply; **Ask Pebble about this** in the reader asks about the open message. It can search and read mail and propose drafts that you review in the composer, but it can't send, delete, move or forward mail. The conversation is stored encrypted.
+- **AI help with notifications**, turned on per account: for mail the rules leave to your notification mode, the model decides whether it notifies you or waits in the digest. It can never hide mail, and when the model is slow or unavailable the rules decide. Corrections you make in the digest or the log are used as examples.
+- **AI summaries**: one line on what each mail is about on the assistant's mail cards, and an optional short summary at the top of the daily briefing.
+
+See [AI and MCP](#ai-and-mcp) for setup and for exactly what each feature sends.
+
+### MCP server
+
+- Turn on **Let MCP clients use Pebble** in Settings → Connections (off by default), and AI apps on this computer that support MCP, such as Claude Desktop and Cursor, can search and read your mail through Pebble.
+- Every app has to be approved in Pebble and gets only the accounts and the access level you choose, from search only to full text with draft proposals. Change or revoke access at any time.
+- MCP clients can never send, forward, move or delete mail, or open attachments. Drafts they propose wait in the assistant until you open them in the composer.
+- Calls are rate-limited, and an audit log keeps the type and outcome of each request, never mail content.
+
 ### Privacy and local-first
 
 - SQLite database, Tantivy search index and attachments stored in your profile folder.
 - Remote images and tracking pixels blocked by default, with one-click **Load images**, **Trust images** or **Trust sender**.
 - HTML mail is sanitized and its CSS confined to the message area.
 - Passwords and OAuth tokens encrypted with a per-device key and never handed to the interface.
-- No telemetry. Network access is limited to mail sync, the optional translation, proxy and WebDAV backup features you configure, and a daily check of GitHub for new releases (Settings → About, can be turned off).
+- No telemetry. Network access is limited to mail sync, the optional translation, AI model, proxy and WebDAV backup features you configure, and a daily check of GitHub for new releases (Settings → About, can be turned off).
 
 ### Comfort
 
 - Light, dark and system themes, an optional wallpaper, and a choice for **HTML mail in the dark theme**: keep the sender's light design, darken simple mail, or darken everything.
 - Grouped-by-account or classic sidebar; narrow windows switch to a compact rail.
-- Built-in translation with a bilingual reading view.
+- Built-in translation with DeepL, DeepLX, a generic translation API or an AI model, and a bilingual reading view.
 - Image and PDF attachment preview, and Save all.
 - English and Simplified Chinese interface.
 - Tray mode keeps mail syncing while the window is closed; optional start hidden in the tray.
@@ -160,6 +185,61 @@ Pebble keeps its database, search index, attachments, logs and preferences in th
 
 The new location is used from the next launch.
 
+## AI and MCP
+
+Every AI feature is off until you set up a model, and MCP stays off until you turn it on. Follow-ups, reminders, deadlines, the daily briefing and smart notifications work without either.
+
+### Setting up a model
+
+1. Open Settings → AI & Translation.
+2. Under **Model connections**, choose **Add an API service** and enter an OpenAI-compatible endpoint, its API key and a name, or choose **Continue with ChatGPT** and sign in in your browser.
+3. Use **Test** to check the connection, then pick the connection and model for the assistant and, if you like, for translation.
+
+Local models in Ollama or LM Studio keep your mail on this computer. Endpoints on a private network (for example `http://192.168.1.10:3425`, `10.x`, `.local` names) may use plain HTTP and skip the global proxy; public addresses need HTTPS. Removing a connection names the features that use it; they stop rather than switch to another, possibly paid, service.
+
+**ChatGPT plan.** Your plan is used only for what you ask: chat questions, **Ask Pebble about this** and clicking Translate. Notification help, summaries, the briefing and MCP never use it, and nothing falls back to a paid API; give the assistant an API connection for those. The sign-in is kept in Pebble's encrypted storage on this computer and never put in backups. Disconnecting signs out.
+
+### What is sent, and when
+
+| Feature | When | What goes to the model |
+| --- | --- | --- |
+| Chat, **Ask Pebble about this** | When you ask | Your question and the mail the assistant searches for or reads to answer it. |
+| LLM translation | When you click Translate | The text to translate. |
+| AI help with notifications | New mail in the accounts you turn on | Sender, subject and whether you're in To. The start of the text, with codes masked, only if you allow it. |
+| AI summary of each mail | The first time a mail card shows in the assistant; on by default once a model is set up | Sender, subject and the start of the mail, with codes masked. |
+| AI summary in the briefing | Once a day, off by default | The senders and subjects in the briefing, with codes masked. |
+
+Settings → Notifications shows the endpoint each automatic feature sends to. The AI summaries can be turned off there.
+
+For now, Gmail accounts are left out of chat, **Ask Pebble about this**, AI help with notifications, AI summaries and MCP. Follow-ups, reminders and the deadlines Pebble finds itself work for Gmail too.
+
+### Connecting an MCP client
+
+1. Start Pebble and turn on **Let MCP clients use Pebble** in Settings → Connections. Pebble has to be running for clients to reach it.
+2. Copy the command shown there into your MCP client, or paste the **Claude Desktop configuration** into Claude Desktop's config file. It has this shape; the real path and endpoint differ per computer and profile, so copy them from Pebble:
+
+   ```json
+   {
+     "mcpServers": {
+       "pebble": {
+         "command": "<path to Pebble>",
+         "args": ["--mcp", "--endpoint", "<endpoint shown in Pebble>"]
+       }
+     }
+   }
+   ```
+
+3. The first time the client connects, Pebble asks whether to allow it. Choose an access level for each account.
+
+| Access level | Tools the client can use |
+| --- | --- |
+| Search (sender, subject, date) | `mail_list_accounts`, `mail_search`, `mail_list_recent`, `mail_list_open_items` |
+| Search with snippets | The same, with snippets in the results |
+| Full text | Also `mail_get_thread` and `mail_get_message` |
+| Full text and draft proposals | Also `mail_propose_draft`, `mail_proposal_status` and `mail_follow_up` |
+
+With full text, mail content goes to that app and its AI model, and Pebble can't control what happens to it there. Approve only an app you've just set up yourself: Pebble can't verify which program is asking, since the name is whatever the app says, and once approved any program running under your account could use the connection. Connected apps, their access and the audit log are in Settings → Connections, where you can change access or disconnect an app.
+
 ## Development
 
 ### Prerequisites
@@ -219,13 +299,14 @@ Pebble/
 |   |-- assets/             App icons
 |   |-- components/         Shared UI (lists, reader, sidebar, dialogs)
 |   |-- features/           Inbox, compose, search, Kanban, contacts,
-|   |                       snoozed, starred, mail archive, settings
+|   |                       snoozed, starred, mail archive, assistant,
+|   |                       AI, MCP connections, notifications, settings
 |   |-- hooks/              React hooks, queries and mutations
 |   |-- lib/                IPC API, i18n, helpers
 |   |-- locales/            English and Chinese strings
 |   |-- stores/             Zustand stores
 |   `-- styles/             Global CSS and shared form styles
-|-- src-tauri/              Tauri app and IPC commands
+|-- src-tauri/              Tauri app, IPC commands, assistant and MCP server
 |-- crates/
 |   |-- pebble-core/        Shared types and errors
 |   |-- pebble-store/       SQLite storage and migrations
